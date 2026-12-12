@@ -102,6 +102,16 @@ async function ensureAppIndexes(db: Db) {
         { expiresAt: 1 },
         { expireAfterSeconds: 0, name: "rate_limits_ttl" },
       ),
+      ensureIndexSafe(
+        db.collection("web_handoffs"),
+        { expiresAt: 1 },
+        { expireAfterSeconds: 0, name: "web_handoffs_ttl" },
+      ),
+      ensureIndexSafe(
+        db.collection("web_handoffs"),
+        { codeHash: 1 },
+        { unique: true, name: "web_handoffs_codeHash_unique" },
+      ),
     ]);
     globalMongo.appIndexesReady = true;
   } catch (err) {

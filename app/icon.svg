@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <clipPath id="webClip">
+      <rect width="1024" height="1024" rx="236"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#webClip)">
+    
+    <defs>
+      <linearGradient id="kashBgGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#0B1F15"/>
+        <stop offset="52%" stop-color="#143726"/>
+        <stop offset="100%" stop-color="#1F5439"/>
+      </linearGradient>
+      <radialGradient id="kashGlow" cx="76%" cy="22%" r="58%">
+        <stop offset="0%" stop-color="#8CF76E" stop-opacity="0.28"/>
+        <stop offset="55%" stop-color="#3FB96B" stop-opacity="0.08"/>
+        <stop offset="100%" stop-color="#0B1F15" stop-opacity="0"/>
+      </radialGradient>
+      <radialGradient id="kashGlowBottom" cx="20%" cy="88%" r="48%">
+        <stop offset="0%" stop-color="#276E4A" stop-opacity="0.35"/>
+        <stop offset="100%" stop-color="#0B1F15" stop-opacity="0"/>
+      </radialGradient>
+    </defs>
+    <rect width="1024" height="1024" fill="url(#kashBgGrad)"/>
+    <rect width="1024" height="1024" fill="url(#kashGlow)"/>
+    <rect width="1024" height="1024" fill="url(#kashGlowBottom)"/>
+    <!-- Subtle Gen Z geometric contour ring for depth -->
+    <circle cx="820" cy="200" r="340" fill="none" stroke="#9CFF7A" stroke-opacity="0.07" stroke-width="2"/>
+    <circle cx="820" cy="200" r="220" fill="none" stroke="#9CFF7A" stroke-opacity="0.08" stroke-width="2"/>
+  
+    
+    <defs>
+      <linearGradient id="kashLimeGrad" x1="0%" y1="100%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#4ADE71"/>
+        <stop offset="55%" stop-color="#8CF76E"/>
+        <stop offset="100%" stop-color="#D2FF78"/>
+      </linearGradient>
+    </defs>
+    <g transform="translate(-72, -72) scale(1.14)">
+      <!-- Left vertical pillar of K -->
+      <rect x="272" y="254" width="114" height="516" rx="57" fill="#FFFFFF"/>
+
+      <!-- Lower-right diagonal leg of K (emerges seamlessly from behind the green arrow shaft) -->
+      <line x1="506" y1="568" x2="664" y2="706" stroke="#EAFEEF" stroke-width="112" stroke-linecap="round"/>
+
+      <!-- Upper-right kinetic arrow arm of K (shoots up-right like cash flow!) -->
+      <path d="M 412 536 L 608 348 L 538 348 C 510 348 488 326 488 298 C 488 270 510 248 538 248 L 718 248 C 746 248 768 270 768 298 L 768 478 C 768 506 746 528 718 528 C 690 528 668 506 668 478 L 668 412 L 480 592 C 460 611 428 611 408 591 C 389 572 391 554 412 536 Z"
+            fill="url(#kashLimeGrad)"/>
+
+      <!-- Gen Z 4-point spark accent -->
+      <path d="M 728 564 C 732 586 742 596 764 600 C 742 604 732 614 728 636 C 724 614 714 604 692 600 C 714 596 724 586 728 564 Z"
+            fill="#C4FF72"/>
+    </g>
+  
+  </g>
+</svg>

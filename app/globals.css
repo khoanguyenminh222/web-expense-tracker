@@ -2539,3 +2539,297 @@ button { cursor: pointer; }
   border-color: #e4b5ac;
   color: #9e3220;
 }
+
+/* Mobile Brand Header (hidden on desktop) */
+.mf-mobile-brandbar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.mf-mobile-brand-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+.mf-mobile-brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.mf-brand-wordmark.sm {
+  font-size: 16px;
+  line-height: 1.1;
+}
+.mf-mobile-brand-text small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mf-mobile-brand-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.mf-icon-btn.privacy-on {
+  background: var(--primary-soft);
+  color: var(--primary);
+  border-color: #a9d5b8;
+}
+
+/* Overview Wallet Balance Strip */
+.mf-ov-wallets {
+  margin-bottom: 18px;
+}
+.mf-ov-wallet-total {
+  display: block;
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-top: 3px;
+}
+.mf-ov-wallet-total b {
+  color: var(--primary-dark);
+  font-variant-numeric: tabular-nums;
+}
+.mf-ov-wallet-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+}
+.mf-ov-wallet-card {
+  border: 1px solid var(--border);
+  background: #fafcfa;
+  border-radius: 14px;
+  padding: 12px 13px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.mf-ov-wallet-card:hover {
+  border-color: #b7d7c2;
+  background: #fff;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(24, 57, 46, 0.06);
+}
+.mf-ov-wallet-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 2px;
+}
+.mf-ov-wallet-top small {
+  color: var(--subtle);
+  font-size: 11px;
+  font-weight: 700;
+}
+.mf-ov-wallet-name {
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mf-ov-wallet-bal {
+  color: var(--primary-dark);
+  font-size: 15px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+}
+.mf-ov-wallet-bal.expense {
+  color: var(--expense);
+}
+
+/* Comprehensive Mobile & Tablet Responsiveness */
+.mf-shell {
+  width: 100%;
+  overflow-x: clip;
+}
+.mf-content {
+  min-width: 0;
+  width: 100%;
+}
+
+@media (max-width: 780px) {
+  .mf-mobile-brandbar { display: flex; }
+  .mf-content { padding: 12px 12px 28px; }
+  .mf-topbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .mf-topbar h1 { font-size: 21px; }
+  .mf-topbar-controls {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    gap: 7px;
+  }
+  .mf-topbar-controls .mf-month-switcher {
+    grid-column: 1 / -1;
+    width: 100%;
+    justify-content: space-between;
+  }
+  .mf-topbar-controls .mf-month-label {
+    flex: 1;
+    justify-content: center;
+  }
+  .mf-topbar-controls .mf-btn-primary {
+    justify-content: center;
+  }
+  .mf-mobile-nav {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    background: rgba(244, 246, 243, 0.94);
+    backdrop-filter: blur(8px);
+    padding: 8px 0 10px;
+    margin: 0 -12px 14px;
+    padding-left: 12px;
+    padding-right: 12px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .mf-mobile-nav::-webkit-scrollbar { display: none; }
+  .mf-mobile-nav button {
+    flex: 0 0 auto;
+    white-space: nowrap;
+    padding: 8px 11px;
+  }
+  .mf-balance-card {
+    padding: 18px 16px;
+  }
+  .mf-balance-card strong {
+    font-size: clamp(24px, 7.5vw, 34px);
+    word-break: break-word;
+  }
+  .mf-balance-top {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .mf-panel {
+    padding: 16px 14px;
+    border-radius: 16px;
+  }
+  .mf-panel-head {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .mf-alert-banner {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px;
+  }
+  .mf-alert-banner .mf-btn-soft {
+    width: 100%;
+    text-align: center;
+  }
+  .mf-ov-wallet-grid {
+    display: flex;
+    overflow-x: auto;
+    gap: 9px;
+    padding-bottom: 4px;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .mf-ov-wallet-grid::-webkit-scrollbar { display: none; }
+  .mf-ov-wallet-card {
+    flex: 0 0 156px;
+  }
+  .mf-day-head {
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 10px 12px;
+  }
+  .mf-tx-row {
+    gap: 10px;
+    padding: 12px;
+  }
+  .mf-tx-actions {
+    margin-left: auto;
+  }
+  .mf-my-acc-bal {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .mf-my-acc-btns {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .mf-reconcile-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .mf-reconcile-actions button {
+    width: 100%;
+    justify-content: center;
+  }
+  .mf-var-apply-inline {
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .mf-var-apply-inline input {
+    flex: 1;
+    min-width: 120px;
+  }
+}
+
+@media (max-width: 560px) {
+  .unlock-page { padding: 14px; }
+  .unlock-card { padding: 24px 18px; border-radius: 20px; }
+  .unlock-card h1 { font-size: 24px; }
+  .mf-topbar-controls {
+    grid-template-columns: 1fr 1fr;
+  }
+  .mf-topbar-controls .mf-btn-primary {
+    grid-column: 1 / -1;
+  }
+  .mf-filters-grid {
+    grid-template-columns: 1fr;
+  }
+  .mf-my-acc-grid,
+  .mf-acc-preset-grid {
+    grid-template-columns: 1fr;
+  }
+  .mf-year-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px 4px;
+  }
+  .mf-modal-backdrop {
+    padding: 0;
+    align-items: flex-end;
+  }
+  .mf-modal {
+    width: 100%;
+    max-height: 92dvh;
+    border-radius: 20px 20px 0 0;
+    padding: 18px 15px calc(18px + env(safe-area-inset-bottom));
+  }
+  .mf-form-row {
+    grid-template-columns: 1fr;
+  }
+  .mf-modal-actions {
+    flex-direction: column-reverse;
+  }
+  .mf-modal-actions .mf-btn-danger,
+  .mf-modal-actions .mf-btn-primary {
+    width: 100%;
+  }
+  .mf-icon-picker-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

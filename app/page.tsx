@@ -1690,6 +1690,41 @@ export default function Home() {
       </aside>
 
       <section className="mf-content">
+        {/* Mobile-only top brand + account/logout bar (visible <= 780px when sidebar hides) */}
+        <div className="mf-mobile-brandbar">
+          <div className="mf-mobile-brand-left">
+            <KashLogo size={30} />
+            <div className="mf-mobile-brand-text">
+              <span className="mf-brand-wordmark sm">
+                KASH<i className="mf-brand-dot">.</i>
+              </span>
+              <small title={hideBalances ? undefined : account.email}>
+                {maskEmail(account.email)}
+              </small>
+            </div>
+          </div>
+          <div className="mf-mobile-brand-actions">
+            <button
+              type="button"
+              className={`mf-icon-btn ${hideBalances ? "privacy-on" : ""}`}
+              onClick={toggleHideBalances}
+              title={hideBalances ? "Hiện số tiền" : "Ẩn số tiền"}
+              aria-label={hideBalances ? "Hiện số tiền" : "Ẩn số tiền"}
+            >
+              {hideBalances ? <Eye size={16} /> : <EyeOff size={16} />}
+            </button>
+            <button
+              type="button"
+              className="mf-icon-btn danger"
+              onClick={logout}
+              title="Đăng xuất"
+              aria-label="Đăng xuất"
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
+        </div>
+
         <header className="mf-topbar">
           <div>
             <span className="mf-eyebrow">{todayLabel.toLocaleUpperCase("vi-VN")}</span>
@@ -1903,6 +1938,69 @@ export default function Home() {
                 </div>
               </article>
             </section>
+
+            {/* OVERVIEW WALLET BALANCES STRIP */}
+            {accounts.length > 0 ? (
+              <section className="mf-panel mf-ov-wallets">
+                <div className="mf-panel-head">
+                  <div>
+                    <h2>Số dư các ví & ngân hàng ({accounts.length})</h2>
+                    <small className="mf-ov-wallet-total">
+                      Tổng số dư các ví:{" "}
+                      <b>
+                        {hideBalances
+                          ? "•••••• ₫"
+                          : formatVnd(
+                              accounts.reduce(
+                                (sum, a) => sum + (a.currentBalance ?? a.initialBalance ?? 0),
+                                0,
+                              ),
+                            )}
+                      </b>
+                    </small>
+                  </div>
+                  <button
+                    type="button"
+                    className="mf-btn-soft"
+                    onClick={() => setPage("sources")}
+                  >
+                    Khớp & Quản lý →
+                  </button>
+                </div>
+                <div className="mf-ov-wallet-grid">
+                  {accounts.map((acc) => {
+                    const curBal = acc.currentBalance ?? acc.initialBalance ?? 0;
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        className="mf-ov-wallet-card"
+                        onClick={() => {
+                          setFilterSource(acc.name);
+                          setPage("transactions");
+                        }}
+                      >
+                        <div className="mf-ov-wallet-top">
+                          <span
+                            className="mf-acc-preset-badge"
+                            style={{ background: `${acc.color}1c`, color: acc.color }}
+                          >
+                            <AccountTypeIcon type={acc.type} size={15} color={acc.color} />
+                          </span>
+                          <small>{ACCOUNT_TYPE_LABELS[acc.type]}</small>
+                        </div>
+                        <b className="mf-ov-wallet-name" title={acc.name}>
+                          {acc.name}
+                        </b>
+                        <strong className={`mf-ov-wallet-bal ${curBal < 0 ? "expense" : ""}`}>
+                          {hideBalances ? "•••••• ₫" : formatVnd(curBal)}
+                        </strong>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
 
             {/* SMART DAILY ALERTS: Uncategorized Triage, Budget Warnings, Due Recurring */}
             {uncategorizedCount > 0 || budgetAlerts.length > 0 || dueRecurring.length > 0 ? (

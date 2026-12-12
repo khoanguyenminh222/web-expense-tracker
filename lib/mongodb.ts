@@ -109,11 +109,28 @@ async function ensureAppIndexes(db: Db) {
   }
 }
 
-export async function database(): Promise<Db> {
-  const uri = process.env.MONGODB_URI;
-  if (!uri) throw new Error("MONGODB_URI is not configured.");
+function readRuntimeEnv(key: string): string | undefined {
+  const fromProcess = process.env[key];
+  if (typeof fromProcess === "string" && fromProcess.trim()) {
+    return fromProcess.trim();
+  }
+  try {
+    const cfEnv = getCloudflareContext().env as Record<string, unknown> | undefined;
+    const fromCf = cfEnv?.[key];
+    if (typeof fromCf === "string" && fromCf.trim()) {
+      return fromCf.trim();
+    }
+  } catch {
+    // Outside Cloudflare Workers request context
+  }
+  return undefined;
+}
 
-  const dbName = process.env.MONGODB_DB ?? "expense_tracker";
+export async function database(): Promise<Db> {
+  const uri = readRuntimeEnv("MONGODB_URI");
+  if (!uri) throw new Error("MONGODB_URI is not configured in Worker runtime Variables and Secrets.");
+
+  const dbName = readRuntimeEnv("MONGODB_DB") ?? "expense_tracker";
   const isWorker = isCloudflareWorkersRuntime();
 
   let client: MongoClient;

@@ -70,7 +70,9 @@ export async function POST(request: Request) {
     const { token } = await createSession(user._id);
     return sessionAuthResponse(user, token, payload.client);
   } catch (error) {
-    console.error("Account login failed", error);
+    const detail =
+      error instanceof Error ? `${error.name}: ${error.message}\n${error.stack ?? ""}` : String(error);
+    console.error("Account login failed:", detail);
     return Response.json({ error: "Không thể đăng nhập lúc này." }, { status: 500 });
   }
 }

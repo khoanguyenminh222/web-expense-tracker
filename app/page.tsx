@@ -1778,7 +1778,7 @@ export default function Home() {
 
             <button
               type="button"
-              className={`mf-btn-ghost ${hideBalances ? "privacy-on" : ""}`}
+              className={`mf-btn-ghost mf-hide-mobile-privacy ${hideBalances ? "privacy-on" : ""}`}
               onClick={toggleHideBalances}
               title="Ẩn / hiện số tiền"
             >

@@ -22,8 +22,14 @@ export default async function RootLayout({ children }: LayoutProps<"/">) {
   // stamps the matching nonce attribute onto every framework hydration <script>.
   await headers();
   return (
-    <html lang="vi" className={`${beVietnamPro.variable} h-full antialiased`}>
-      <body className="min-h-full flex flex-col">{children}</body>
+    <html
+      lang="vi"
+      className={`${beVietnamPro.variable} h-full antialiased`}
+      suppressHydrationWarning
+    >
+      <body className="min-h-full flex flex-col" suppressHydrationWarning>
+        {children}
+      </body>
     </html>
   );
 }

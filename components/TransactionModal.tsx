@@ -533,7 +533,9 @@ export function TransactionModal({
           </label>
 
           <label>
-            Ghi chú cá nhân <span className="mf-optional">(không bắt buộc)</span>
+            <span>
+              Ghi chú cá nhân <span className="mf-optional">(không bắt buộc)</span>
+            </span>
             <input
               type="text"
               maxLength={200}

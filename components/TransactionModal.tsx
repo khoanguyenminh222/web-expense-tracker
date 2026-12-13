@@ -14,6 +14,7 @@ export type TransactionPrefill = {
   source?: string;
   direction?: "income" | "expense" | "transfer";
   transferKind?: TransferKind;
+  counterpartyName?: string;
   category?: string;
   message?: string;
   note?: string;
@@ -132,6 +133,7 @@ export type EditableTransaction = {
   amount: number;
   direction: "income" | "expense" | "transfer";
   transferKind?: TransferKind;
+  counterpartyName?: string;
   category: string;
   occurredAt: string;
   message?: string;
@@ -169,6 +171,7 @@ export function TransactionModal({
   prefill,
   categories,
   accounts,
+  counterpartySuggestions = [],
   defaultMonth,
   defaultCategory,
   defaultDirection,
@@ -182,6 +185,7 @@ export function TransactionModal({
   prefill?: TransactionPrefill | null;
   categories: CategoryOption[];
   accounts: UserAccountOption[];
+  counterpartySuggestions?: string[];
   defaultMonth: string;
   defaultCategory?: string;
   defaultDirection?: "income" | "expense" | "transfer";
@@ -194,6 +198,7 @@ export function TransactionModal({
     amount: number;
     direction: "income" | "expense" | "transfer";
     transferKind?: TransferKind;
+    counterpartyName?: string;
     category: string;
     occurredAt: string;
     message: string;
@@ -212,6 +217,9 @@ export function TransactionModal({
   );
   const [transferKind, setTransferKind] = useState<TransferKind>(
     editing?.transferKind ?? prefill?.transferKind ?? "internal",
+  );
+  const [counterpartyName, setCounterpartyName] = useState(
+    editing?.counterpartyName ?? prefill?.counterpartyName ?? "",
   );
   const [amount, setAmount] = useState(
     editing ? String(editing.amount) : prefill?.amount ? String(prefill.amount) : "",
@@ -314,6 +322,10 @@ export function TransactionModal({
         amount: numericAmount,
         direction,
         transferKind: direction === "transfer" ? transferKind : undefined,
+        counterpartyName:
+          direction === "transfer" && (transferKind === "lend" || transferKind === "repay")
+            ? counterpartyName.trim()
+            : undefined,
         category: category || "other",
         occurredAt: parsedDate.toISOString(),
         message: message.trim(),
@@ -529,6 +541,37 @@ export function TransactionModal({
               onCreateAccount={onCreateAccount}
               label="Sang tài khoản / ví (nhận tiền)"
             />
+          ) : null}
+
+          {direction === "transfer" && (transferKind === "lend" || transferKind === "repay") ? (
+            <div className="mf-counterparty-field">
+              <label>
+                {transferKind === "lend"
+                  ? "Người vay / Đối tượng ứng hộ"
+                  : "Người trả / Đối tượng thu hoàn"}
+                <input
+                  type="text"
+                  maxLength={80}
+                  placeholder="VD: Minh, Team ăn trưa, Bố mẹ..."
+                  value={counterpartyName}
+                  onChange={(e) => setCounterpartyName(e.target.value)}
+                />
+              </label>
+              {counterpartySuggestions.length > 0 ? (
+                <div className="mf-quick-chips">
+                  {counterpartySuggestions.slice(0, 8).map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      className={counterpartyName.trim().toLowerCase() === name.toLowerCase() ? "active" : ""}
+                      onClick={() => setCounterpartyName(name)}
+                    >
+                      {name}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           ) : null}
 
           {direction !== "transfer" ? (

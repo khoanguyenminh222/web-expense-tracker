@@ -13,11 +13,15 @@ import {
   CalendarRange,
   Check,
   CheckCheck,
+  CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Download,
   Eye,
   EyeOff,
+  HandCoins,
   Inbox,
   KeyRound,
   Landmark,
@@ -80,6 +84,7 @@ type NavPage =
   | "sources"
   | "budgets"
   | "recurring"
+  | "lending"
   | "yearly";
 
 type YearlyReportData = {
@@ -123,6 +128,50 @@ type Transaction = {
   transferSide?: "in" | "out";
   transferKind?: TransferKind;
   counterpartySource?: string;
+  counterpartyName?: string;
+};
+
+type LendingOverviewStats = {
+  totalLent: number;
+  totalRepaid: number;
+  outstanding: number;
+  netBalance: number;
+  openCount: number;
+  settledCount: number;
+  overpaidCount: number;
+  totalPeople: number;
+  totalTransactions: number;
+};
+
+type LendingTransactionItem = {
+  sourceEventId: string;
+  source: string;
+  amount: number;
+  transferKind: "lend" | "repay";
+  counterpartyName?: string;
+  occurredAt: string;
+  message?: string;
+  note?: string;
+  isManual: boolean;
+};
+
+type LendingPersonSummary = {
+  key: string;
+  name: string;
+  isUnnamed: boolean;
+  lent: number;
+  repaid: number;
+  remaining: number;
+  status: "open" | "settled" | "overpaid";
+  count: number;
+  lastActivityAt: string;
+  transactions: LendingTransactionItem[];
+};
+
+type LendingReportData = {
+  summary: LendingOverviewStats;
+  people: LendingPersonSummary[];
+  counterpartySuggestions: string[];
 };
 
 type CategoryRow = {
@@ -194,6 +243,8 @@ type DashboardData = {
   accounts?: UserAccountOption[];
   budgets: Array<{ category: ExpenseCategory; monthlyLimit: number }>;
   rulesCount?: number;
+  lendingSummary?: LendingOverviewStats;
+  counterpartySuggestions?: string[];
   recurring?: RecurringItem[];
   transactions: Transaction[];
 };
@@ -383,6 +434,25 @@ export default function Home() {
   const [yearlyData, setYearlyData] = useState<YearlyReportData | null>(null);
   const [loadingYearly, setLoadingYearly] = useState(false);
 
+  // Lending & repayment (cross-month) state
+  const [lendingSummary, setLendingSummary] = useState<LendingOverviewStats>({
+    totalLent: 0,
+    totalRepaid: 0,
+    outstanding: 0,
+    netBalance: 0,
+    openCount: 0,
+    settledCount: 0,
+    overpaidCount: 0,
+    totalPeople: 0,
+    totalTransactions: 0,
+  });
+  const [counterpartySuggestions, setCounterpartySuggestions] = useState<string[]>([]);
+  const [lendingReport, setLendingReport] = useState<LendingReportData | null>(null);
+  const [loadingLending, setLoadingLending] = useState(false);
+  const [lendingFilter, setLendingFilter] = useState<"all" | "open" | "settled">("all");
+  const [lendingSearch, setLendingSearch] = useState("");
+  const [expandedLendingKey, setExpandedLendingKey] = useState<string>("");
+
   // Modals & forms
   const [txModalState, setTxModalState] = useState<{
     open: boolean;
@@ -540,6 +610,12 @@ export default function Home() {
       setSources(data.sources ?? []);
       if (data.accounts && data.accounts.length > 0) {
         setAccounts(data.accounts);
+      }
+      if (data.lendingSummary) {
+        setLendingSummary(data.lendingSummary);
+      }
+      if (Array.isArray(data.counterpartySuggestions)) {
+        setCounterpartySuggestions(data.counterpartySuggestions);
       }
       setRecurringItems(data.recurring ?? []);
       setCategoryDrafts(
@@ -726,6 +802,33 @@ export default function Home() {
     };
   }, [account, page, selectedYear, loadYearlyReport]);
 
+  const loadLendingReport = useCallback(async () => {
+    setLoadingLending(true);
+    try {
+      const res = await fetch("/api/lending", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as LendingReportData;
+      setLendingReport(data);
+      setLendingSummary(data.summary);
+      setCounterpartySuggestions(data.counterpartySuggestions ?? []);
+    } catch {
+      // ignore
+    } finally {
+      setLoadingLending(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!account || page !== "lending") return;
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) void loadLendingReport();
+    });
+    return () => {
+      active = false;
+    };
+  }, [account, page, loadLendingReport]);
+
   useEffect(() => {
     if (!account || searchScope !== "all") return;
     let active = true;
@@ -889,6 +992,7 @@ export default function Home() {
     amount: number;
     direction: "income" | "expense" | "transfer";
     transferKind?: TransferKind;
+    counterpartyName?: string;
     category: string;
     occurredAt: string;
     message: string;
@@ -919,6 +1023,9 @@ export default function Home() {
       flashToast(`Đã lưu giao dịch & ghi nhớ quy tắc "${payload.ruleKeyword}".`);
     }
     await loadDashboard(selectedMonth);
+    if (page === "lending" || payload.direction === "transfer") {
+      await loadLendingReport();
+    }
   };
 
   const deleteTransaction = async (sourceEventId: string) => {
@@ -929,6 +1036,9 @@ export default function Home() {
     const data = (await response.json()) as { error?: string };
     if (!response.ok) throw new Error(data.error ?? "Không thể xóa giao dịch.");
     await loadDashboard(selectedMonth);
+    if (page === "lending") {
+      await loadLendingReport();
+    }
   };
 
   const quickUpdateCategory = async (sourceEventId: string, category: ExpenseCategory) => {
@@ -1611,7 +1721,7 @@ export default function Home() {
   const detailPct = detailGrand > 0 ? Math.round((detailTotal / detailGrand) * 100) : 0;
   const detailWeekly = buildWeeklyBuckets(detailTransactions, activeMonth);
 
-  const navItems: { id: NavPage; label: string; icon: ReactNode }[] = [
+  const navItems: { id: NavPage; label: string; icon: ReactNode; badge?: number }[] = [
     { id: "overview", label: "Tổng quan", icon: <LayoutDashboard size={17} strokeWidth={2} /> },
     { id: "yearly", label: "Tổng kết năm", icon: <CalendarRange size={17} strokeWidth={2} /> },
     { id: "transactions", label: "Giao dịch", icon: <ArrowUpDown size={17} strokeWidth={2} /> },
@@ -1619,6 +1729,12 @@ export default function Home() {
     { id: "sources", label: "Ngân hàng & Ví", icon: <Landmark size={17} strokeWidth={2} /> },
     { id: "budgets", label: "Ngân sách", icon: <Target size={17} strokeWidth={2} /> },
     { id: "recurring", label: "Định kỳ", icon: <Repeat size={17} strokeWidth={2} /> },
+    {
+      id: "lending",
+      label: "Ứng hộ / Thu nợ",
+      icon: <HandCoins size={17} strokeWidth={2} />,
+      badge: lendingSummary.openCount > 0 ? lendingSummary.openCount : undefined,
+    },
   ];
 
   const filteredNewIcons =
@@ -1675,6 +1791,9 @@ export default function Home() {
                         : "Chuyển nội bộ"}
               </span>
             ) : null}
+            {isTransfer && (isLend || isRepay) && item.counterpartyName ? (
+              <span className="mf-tag counterparty">{item.counterpartyName}</span>
+            ) : null}
             {item.isRecurring ? <span className="mf-tag recurring">Định kỳ</span> : null}
             {item.isManual && !item.isRecurring ? <span className="mf-tag">Thủ công</span> : null}
           </b>
@@ -1730,6 +1849,7 @@ export default function Home() {
                   amount: item.amount,
                   direction: item.direction,
                   transferKind: item.transferKind,
+                  counterpartyName: item.counterpartyName,
                   category: item.category ?? "other",
                   occurredAt: item.occurredAt,
                   message: item.message,
@@ -1784,6 +1904,7 @@ export default function Home() {
             >
               <span className="mf-nav-icon">{item.icon}</span>
               <span>{item.label}</span>
+              {item.badge ? <em className="mf-nav-badge">{item.badge}</em> : null}
             </button>
           ))}
         </nav>
@@ -1923,6 +2044,7 @@ export default function Home() {
               {page === "sources" && "Thống kê Ngân hàng & Ví"}
               {page === "budgets" && "Ngân sách chi tiêu"}
               {page === "recurring" && "Khoản thu chi định kỳ"}
+              {page === "lending" && "Theo dõi Ứng hộ & Thu nợ"}
               {page === "yearly" && `Tổng kết năm ${selectedYear}`}
             </h1>
           </div>
@@ -2196,9 +2318,34 @@ export default function Home() {
               </section>
             ) : null}
 
-            {/* SMART DAILY ALERTS: Uncategorized Triage, Budget Warnings, Due Recurring */}
-            {uncategorizedCount > 0 || budgetAlerts.length > 0 || dueRecurring.length > 0 ? (
+            {/* SMART DAILY ALERTS: Uncategorized Triage, Budget Warnings, Due Recurring, Open Lending */}
+            {uncategorizedCount > 0 ||
+            budgetAlerts.length > 0 ||
+            dueRecurring.length > 0 ||
+            lendingSummary.outstanding > 0 ? (
               <section className="mf-alerts-stack">
+                {lendingSummary.outstanding > 0 ? (
+                  <div className="mf-alert-banner lending">
+                    <HandCoins size={17} />
+                    <div className="mf-alert-text">
+                      <b>
+                        Còn phải thu {showMoney(lendingSummary.outstanding)} ({lendingSummary.openCount}{" "}
+                        đối tượng chưa trả đủ)
+                      </b>
+                      <small>
+                        Tổng đã ứng xuyên tháng {showMoney(lendingSummary.totalLent)} · Đã thu hoàn{" "}
+                        {showMoney(lendingSummary.totalRepaid)}.
+                      </small>
+                    </div>
+                    <button
+                      type="button"
+                      className="mf-btn-soft"
+                      onClick={() => setPage("lending")}
+                    >
+                      Theo dõi & Thu nợ <ArrowRight size={13} />
+                    </button>
+                  </div>
+                ) : null}
                 {uncategorizedCount > 0 ? (
                   <div className="mf-alert-banner info">
                     <Tags size={17} />
@@ -4395,6 +4542,380 @@ export default function Home() {
           </>
         ) : null}
 
+        {/* ==================== PAGE 8: LENDING & REPAYMENT TRACKER ==================== */}
+        {page === "lending" ? (
+          <>
+            <section className="mf-summary-grid">
+              <article className="mf-balance-card">
+                <div className="mf-balance-top">
+                  <span>CÒN PHẢI THU (TOÀN THỜI GIAN)</span>
+                  <span className="mf-period-tag">
+                    {lendingSummary.openCount > 0
+                      ? `${lendingSummary.openCount} chưa trả đủ`
+                      : "Đã thu đủ ✓"}
+                  </span>
+                </div>
+                <strong>{showMoney(lendingSummary.outstanding)}</strong>
+                <div className="mf-balance-bottom">
+                  <span className="mf-balance-foot">
+                    Tính cộng dồn xuyên tất cả các tháng · {lendingSummary.totalTransactions} giao dịch
+                  </span>
+                  <div className="mf-lending-hero-btns">
+                    <button
+                      type="button"
+                      className="mf-hero-btn"
+                      onClick={() =>
+                        setTxModalState({
+                          open: true,
+                          editing: null,
+                          prefill: { direction: "transfer", transferKind: "lend" },
+                        })
+                      }
+                    >
+                      <Plus size={14} /> Ghi ứng hộ
+                    </button>
+                    <button
+                      type="button"
+                      className="mf-hero-btn ghost"
+                      onClick={() =>
+                        setTxModalState({
+                          open: true,
+                          editing: null,
+                          prefill: { direction: "transfer", transferKind: "repay" },
+                        })
+                      }
+                    >
+                      <Check size={14} /> Ghi thu hoàn
+                    </button>
+                  </div>
+                </div>
+              </article>
+
+              <article className="mf-stat-card">
+                <div className="mf-stat-head">
+                  <span>Tổng đã ứng / cho vay</span>
+                  <span className="mf-stat-icon expense">
+                    <ArrowUpRight size={16} />
+                  </span>
+                </div>
+                <strong>{showMoney(lendingSummary.totalLent)}</strong>
+                <small>{lendingSummary.totalPeople} đối tượng đã ghi nhận</small>
+              </article>
+
+              <article className="mf-stat-card">
+                <div className="mf-stat-head">
+                  <span>Đã thu hoàn</span>
+                  <span className="mf-stat-icon income">
+                    <ArrowDownLeft size={16} />
+                  </span>
+                </div>
+                <strong className="income">{showMoney(lendingSummary.totalRepaid)}</strong>
+                <small>
+                  {lendingSummary.totalLent > 0
+                    ? `Đã thu lại ${Math.min(100, Math.round((lendingSummary.totalRepaid / lendingSummary.totalLent) * 100))}% · ${lendingSummary.settledCount} đã xong`
+                    : "Chưa có khoản ứng hộ"}
+                </small>
+              </article>
+            </section>
+
+            <section className="mf-panel">
+              <div className="mf-panel-head">
+                <div>
+                  <h2>Chi tiết theo từng người / đối tượng</h2>
+                  <p>
+                    Bấm <b>Thu đủ</b> hoặc <b>Thu 1 phần</b> để ghi nhận tiền hoàn về ví mà không làm lệch
+                    Thu/Chi tháng.
+                  </p>
+                </div>
+                {loadingLending ? <span className="mf-tag">Đang tải…</span> : null}
+              </div>
+
+              <div className="mf-lending-toolbar">
+                <div className="mf-filter-pills">
+                  {(
+                    [
+                      ["all", `Tất cả (${lendingReport?.people.length ?? 0})`],
+                      ["open", `Còn nợ (${lendingSummary.openCount})`],
+                      ["settled", `Đã trả đủ (${lendingSummary.settledCount})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      className={lendingFilter === key ? "active" : ""}
+                      onClick={() => setLendingFilter(key)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="search"
+                  className="mf-lending-search"
+                  placeholder="Tìm theo tên người vay..."
+                  value={lendingSearch}
+                  onChange={(e) => setLendingSearch(e.target.value)}
+                />
+              </div>
+
+              {(() => {
+                const allPeople = lendingReport?.people ?? [];
+                const q = lendingSearch.trim().toLocaleLowerCase("vi-VN");
+                const visiblePeople = allPeople.filter((p) => {
+                  if (lendingFilter === "open" && p.status !== "open") return false;
+                  if (lendingFilter === "settled" && p.status !== "settled") return false;
+                  if (q && !p.name.toLocaleLowerCase("vi-VN").includes(q)) return false;
+                  return true;
+                });
+
+                if (visiblePeople.length === 0) {
+                  return (
+                    <div className="mf-empty-compact">
+                      <p>
+                        {allPeople.length === 0
+                          ? "Chưa có giao dịch Ứng hộ hoặc Thu nợ nào. Bấm “+ Ghi ứng hộ” ở trên để bắt đầu theo dõi."
+                          : "Không có đối tượng nào khớp bộ lọc hiện tại."}
+                      </p>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="mf-lending-list">
+                    {visiblePeople.map((person) => {
+                      const pct =
+                        person.lent > 0
+                          ? Math.min(100, Math.round((person.repaid / person.lent) * 100))
+                          : person.repaid > 0
+                            ? 100
+                            : 0;
+                      const expanded = expandedLendingKey === person.key;
+                      return (
+                        <article
+                          key={person.key}
+                          className={`mf-lending-card ${person.status}`}
+                        >
+                          <div className="mf-lending-card-top">
+                            <button
+                              type="button"
+                              className="mf-lending-person-head"
+                              onClick={() =>
+                                setExpandedLendingKey(expanded ? "" : person.key)
+                              }
+                            >
+                              <span className={`mf-lending-avatar ${person.status}`}>
+                                {person.isUnnamed ? "?" : person.name.slice(0, 1).toUpperCase()}
+                              </span>
+                              <div className="mf-lending-person-info">
+                                <div className="mf-lending-title-row">
+                                  <b>{person.name}</b>
+                                  <span className={`mf-lending-status ${person.status}`}>
+                                    {person.status === "open" ? (
+                                      <>Còn nợ {showMoney(person.remaining)}</>
+                                    ) : person.status === "settled" ? (
+                                      <>
+                                        <CheckCircle2 size={13} /> Đã trả đủ
+                                      </>
+                                    ) : (
+                                      <>Thu dư {showMoney(Math.abs(person.remaining))}</>
+                                    )}
+                                  </span>
+                                </div>
+                                <small>
+                                  Đã ứng {showMoney(person.lent)} · Đã trả {showMoney(person.repaid)} ·{" "}
+                                  {person.count} giao dịch
+                                </small>
+                              </div>
+                            </button>
+
+                            <div className="mf-lending-actions">
+                              {person.status === "open" ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="mf-btn-primary sm"
+                                    onClick={() =>
+                                      setTxModalState({
+                                        open: true,
+                                        editing: null,
+                                        prefill: {
+                                          direction: "transfer",
+                                          transferKind: "repay",
+                                          amount: person.remaining,
+                                          counterpartyName: person.isUnnamed ? "" : person.name,
+                                          message: person.isUnnamed
+                                            ? "Thu hoàn tiền ứng hộ"
+                                            : `Thu hoàn từ ${person.name}`,
+                                        },
+                                      })
+                                    }
+                                  >
+                                    <Check size={14} /> Thu đủ
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="mf-btn-soft sm"
+                                    onClick={() =>
+                                      setTxModalState({
+                                        open: true,
+                                        editing: null,
+                                        prefill: {
+                                          direction: "transfer",
+                                          transferKind: "repay",
+                                          counterpartyName: person.isUnnamed ? "" : person.name,
+                                          message: person.isUnnamed
+                                            ? "Thu hoàn 1 phần ứng hộ"
+                                            : `Thu hoàn 1 phần từ ${person.name}`,
+                                        },
+                                      })
+                                    }
+                                  >
+                                    Thu 1 phần
+                                  </button>
+                                </>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="mf-btn-soft sm"
+                                onClick={() =>
+                                  setTxModalState({
+                                    open: true,
+                                    editing: null,
+                                    prefill: {
+                                      direction: "transfer",
+                                      transferKind: "lend",
+                                      counterpartyName: person.isUnnamed ? "" : person.name,
+                                      message: person.isUnnamed
+                                        ? "Ứng hộ / Cho vay"
+                                        : `Ứng hộ cho ${person.name}`,
+                                    },
+                                  })
+                                }
+                              >
+                                <Plus size={13} /> Ứng thêm
+                              </button>
+                              <button
+                                type="button"
+                                className="mf-icon-btn"
+                                aria-label={expanded ? "Thu gọn" : "Xem lịch sử"}
+                                onClick={() =>
+                                  setExpandedLendingKey(expanded ? "" : person.key)
+                                }
+                              >
+                                {expanded ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="mf-lending-progress-wrap">
+                            <div className="mf-progress-bar slim">
+                              <i
+                                style={{
+                                  width: `${pct}%`,
+                                  background:
+                                    person.status === "settled"
+                                      ? "#258750"
+                                      : person.status === "overpaid"
+                                        ? "#2563eb"
+                                        : "#d97706",
+                                }}
+                              />
+                            </div>
+                            <span>{pct}%</span>
+                          </div>
+
+                          {person.isUnnamed && person.status === "open" ? (
+                            <p className="mf-lending-unnamed-hint">
+                              Mẹo: Mở rộng danh sách bên dưới rồi bấm biểu tượng sửa (bút chì) để gắn tên
+                              người vay cho các giao dịch cũ.
+                            </p>
+                          ) : null}
+
+                          {expanded ? (
+                            <div className="mf-lending-tx-list">
+                              {person.transactions.map((tx) => {
+                                const isLend = tx.transferKind === "lend";
+                                return (
+                                  <div className="mf-lending-tx-row" key={tx.sourceEventId}>
+                                    <span className={`mf-tag ${isLend ? "lend" : "repay"}`}>
+                                      {isLend ? "Ứng hộ" : "Thu hoàn"}
+                                    </span>
+                                    <div className="mf-lending-tx-mid">
+                                      <b>{tx.message || (isLend ? "Ứng hộ / Cho vay" : "Hoàn tiền / Thu nợ")}</b>
+                                      <small>
+                                        {tx.source} · {dateFormat.format(new Date(tx.occurredAt))}
+                                        {tx.note ? ` · ${tx.note}` : ""}
+                                      </small>
+                                    </div>
+                                    <strong className={isLend ? "expense" : "income"}>
+                                      {hideBalances
+                                        ? "•••••• ₫"
+                                        : `${isLend ? "−" : "+"}${formatVnd(tx.amount)}`}
+                                    </strong>
+                                    <div className="mf-row-actions">
+                                      <button
+                                        type="button"
+                                        className="mf-icon-btn"
+                                        title="Sửa / gắn tên người"
+                                        onClick={() =>
+                                          setTxModalState({
+                                            open: true,
+                                            editing: {
+                                              sourceEventId: tx.sourceEventId,
+                                              source: tx.source,
+                                              amount: tx.amount,
+                                              direction: "transfer",
+                                              transferKind: tx.transferKind,
+                                              counterpartyName: tx.counterpartyName,
+                                              category: "other",
+                                              occurredAt: tx.occurredAt,
+                                              message: tx.message,
+                                              note: tx.note,
+                                            },
+                                          })
+                                        }
+                                      >
+                                        <Pencil size={14} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="mf-icon-btn danger"
+                                        title="Xóa"
+                                        onClick={async () => {
+                                          if (
+                                            !window.confirm(
+                                              `Xóa giao dịch ${isLend ? "ứng hộ" : "thu hoàn"} (${formatVnd(tx.amount)})?`,
+                                            )
+                                          ) {
+                                            return;
+                                          }
+                                          try {
+                                            await deleteTransaction(tx.sourceEventId);
+                                          } catch (err) {
+                                            setError(
+                                              err instanceof Error ? err.message : "Không xóa được.",
+                                            );
+                                          }
+                                        }}
+                                      >
+                                        <Trash2 size={14} />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : null}
+                        </article>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
+            </section>
+          </>
+        ) : null}
+
         {/* ==================== PAGE 7: YEARLY REPORT (12 MONTHS) ==================== */}
         {page === "yearly" ? (
           <>
@@ -4666,6 +5187,7 @@ export default function Home() {
           prefill={txModalState.prefill}
           categories={categorySummary}
           accounts={accounts}
+          counterpartySuggestions={counterpartySuggestions}
           defaultMonth={activeMonth}
           defaultCategory={txModalState.defaultCategory}
           defaultDirection={txModalState.defaultDirection}

@@ -86,6 +86,7 @@ export async function GET(request: NextRequest) {
       "Số tiền (VND)",
       "Danh mục",
       "Ngân hàng / Ví",
+      "Đối tượng",
       "Nội dung tin nhắn",
       "Ghi chú",
     ].join(",");
@@ -98,6 +99,7 @@ export async function GET(request: NextRequest) {
         Number(r.amount) || 0,
         csvCell(catMap.get(String(r.category ?? "other")) ?? String(r.category ?? "Khác")),
         csvCell(r.source ?? ""),
+        csvCell(r.counterpartyName ?? ""),
         csvCell(r.message ?? ""),
         csvCell(r.note ?? ""),
       ].join(",");

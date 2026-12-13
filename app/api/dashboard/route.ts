@@ -2,6 +2,7 @@ import { ensureDefaultAccounts, type UserAccountDoc } from "@/lib/accounts";
 import { getAuthenticatedUser } from "@/lib/auth";
 import { ensureDefaultCategories, type UserCategory } from "@/lib/categories";
 import { DEFAULT_CATEGORY_MAP, getMonthWindow } from "@/lib/finance";
+import { buildLendingReport } from "@/lib/lending";
 import { database } from "@/lib/mongodb";
 import { consumePersistentRateLimit, rateLimitExceededResponse } from "@/lib/rateLimitStore";
 import { RATE_POLICIES } from "@/lib/security";
@@ -197,7 +198,7 @@ export async function GET(request: NextRequest) {
         .toArray(),
     ]);
 
-    const [rawBudgets, categories, accounts, allTimeAccountFlows, rulesCount, recurringDocs] = await Promise.all([
+    const [rawBudgets, categories, accounts, allTimeAccountFlows, rulesCount, recurringDocs, lendingReport] = await Promise.all([
       db
         .collection("budgets")
         .find(
@@ -273,6 +274,7 @@ export async function GET(request: NextRequest) {
         .find({ userId: user.id })
         .sort({ dayOfMonth: 1, title: 1 })
         .toArray(),
+      buildLendingReport(db, user.id),
     ]);
 
     const flowBySourceKey = new Map(
@@ -449,6 +451,8 @@ export async function GET(request: NextRequest) {
       accounts: enrichedAccounts,
       budgets: budgets.map((budget) => ({ category: budget.category, monthlyLimit: budget.monthlyLimit })),
       rulesCount,
+      lendingSummary: lendingReport.summary,
+      counterpartySuggestions: lendingReport.counterpartySuggestions,
       recurring: recurringDocs.map((doc) => ({
         id: doc._id.toHexString(),
         title: doc.title,

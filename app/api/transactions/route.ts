@@ -2,6 +2,7 @@ import { ensureAccountForSource, inferTransferSideFromText } from "@/lib/account
 import { getAuthenticatedUser } from "@/lib/auth";
 import { ensureDefaultCategories } from "@/lib/categories";
 import { getMonthWindow, isExpenseCategory, isValidSourceEventId } from "@/lib/finance";
+import { sanitizeCounterpartyName } from "@/lib/lending";
 import { database, transactionsCollection } from "@/lib/mongodb";
 import { consumePersistentRateLimit, rateLimitExceededResponse } from "@/lib/rateLimitStore";
 import { RATE_POLICIES } from "@/lib/security";
@@ -70,6 +71,7 @@ export async function GET(request: NextRequest) {
         { source: rx },
         { message: rx },
         { note: rx },
+        { counterpartyName: rx },
         { category: rx },
       ];
       if (matchedCatIds.length > 0) {
@@ -124,6 +126,7 @@ export async function POST(request: NextRequest) {
       body.transferKind === "lend" || body.transferKind === "repay" || body.transferKind === "internal"
         ? body.transferKind
         : undefined;
+    const counterpartyName = sanitizeCounterpartyName(body.counterpartyName);
     const rawDate = body.occurredAt;
     const occurredDate =
       typeof rawDate === "number"
@@ -256,6 +259,9 @@ export async function POST(request: NextRequest) {
       direction,
       ...(singleTransferSide ? { transferSide: singleTransferSide } : {}),
       ...(direction === "transfer" && transferKind ? { transferKind } : {}),
+      ...(direction === "transfer" && (transferKind === "lend" || transferKind === "repay") && counterpartyName
+        ? { counterpartyName }
+        : {}),
       category,
       currency: "VND" as const,
       occurredAt: occurredDate,
@@ -360,6 +366,16 @@ export async function PATCH(request: NextRequest) {
       updates.note = typeof body.note === "string" ? body.note.trim().slice(0, 200) : "";
     }
 
+    const unsetFields: Record<string, ""> = {};
+    if (body.counterpartyName !== undefined) {
+      const cleanCp = sanitizeCounterpartyName(body.counterpartyName);
+      if (cleanCp) {
+        updates.counterpartyName = cleanCp;
+      } else {
+        unsetFields.counterpartyName = "";
+      }
+    }
+
     if (body.occurredAt !== undefined) {
       const d = new Date(body.occurredAt as string | number);
       if (Number.isNaN(d.getTime())) {
@@ -419,7 +435,17 @@ export async function PATCH(request: NextRequest) {
         updates.transferKind = body.transferKind;
         if (body.transferKind === "lend") updates.transferSide = "out";
         else if (body.transferKind === "repay") updates.transferSide = "in";
+        else if (body.transferKind === "internal") {
+          delete updates.counterpartyName;
+          unsetFields.counterpartyName = "";
+        }
       }
+    }
+
+    if (leavingTransfer) {
+      delete updates.counterpartyName;
+      unsetFields.counterpartyName = "";
+      unsetFields.transferKind = "";
     }
 
     if (leavingTransfer && pairDoc) {
@@ -435,7 +461,13 @@ export async function PATCH(request: NextRequest) {
           { _id: existing._id },
           {
             $set: updates,
-            $unset: { transferPairId: "", transferSide: "", counterpartySource: "", transferKind: "" },
+            $unset: {
+              transferPairId: "",
+              transferSide: "",
+              counterpartySource: "",
+              transferKind: "",
+              counterpartyName: "",
+            },
           },
         ),
         collection.updateOne(
@@ -449,7 +481,11 @@ export async function PATCH(request: NextRequest) {
       return Response.json({ ok: true, unpaired: true });
     }
 
-    await collection.updateOne({ _id: existing._id }, { $set: updates });
+    const updateOp: Record<string, unknown> = { $set: updates };
+    if (Object.keys(unsetFields).length > 0) {
+      updateOp.$unset = unsetFields;
+    }
+    await collection.updateOne({ _id: existing._id }, updateOp);
 
     // Keep paired 2-wallet transfer leg synchronized for amount, occurredAt, note, and counterpartySource
     if (pairDoc && (existing.direction === "transfer" || updates.direction === "transfer")) {

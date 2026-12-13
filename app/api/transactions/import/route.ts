@@ -2,6 +2,7 @@ import { ensureAccountForSource, inferTransferSideFromText } from "@/lib/account
 import { getAuthenticatedUser, type AuthenticatedUser } from "@/lib/auth";
 import { ensureDefaultCategories } from "@/lib/categories";
 import { isExpenseCategory, isValidSourceEventId } from "@/lib/finance";
+import { sanitizeCounterpartyName } from "@/lib/lending";
 import { database } from "@/lib/mongodb";
 import { consumePersistentRateLimit, rateLimitExceededResponse } from "@/lib/rateLimitStore";
 import { RATE_POLICIES } from "@/lib/security";
@@ -48,6 +49,7 @@ export async function POST(request: NextRequest) {
       transaction.transferKind === "internal")
       ? transaction.transferKind
       : undefined;
+  const counterpartyName = sanitizeCounterpartyName(transaction.counterpartyName);
   const isInternalTwoLeg =
     rawDirection === "transfer" &&
     (!transferKind || transferKind === "internal") &&
@@ -252,6 +254,11 @@ export async function POST(request: NextRequest) {
           ...(matchedTransferId ? { transferPairId: matchedTransferId } : {}),
           ...(transferSide ? { transferSide } : {}),
           ...(direction === "transfer" && transferKind ? { transferKind } : {}),
+          ...(direction === "transfer" &&
+          (transferKind === "lend" || transferKind === "repay") &&
+          counterpartyName
+            ? { counterpartyName }
+            : {}),
           createdAt: new Date(),
         },
       },

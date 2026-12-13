@@ -7,10 +7,13 @@ import { CategoryIcon } from "@/components/CategoryIcon";
 import { getSoftBgForColor, type CategoryDirection } from "@/lib/finance";
 import type { AccountType } from "@/lib/sources";
 
+export type TransferKind = "internal" | "lend" | "repay";
+
 export type TransactionPrefill = {
   amount?: number;
   source?: string;
   direction?: "income" | "expense" | "transfer";
+  transferKind?: TransferKind;
   category?: string;
   message?: string;
   note?: string;
@@ -128,6 +131,7 @@ export type EditableTransaction = {
   source: string;
   amount: number;
   direction: "income" | "expense" | "transfer";
+  transferKind?: TransferKind;
   category: string;
   occurredAt: string;
   message?: string;
@@ -189,6 +193,7 @@ export function TransactionModal({
     toSource?: string;
     amount: number;
     direction: "income" | "expense" | "transfer";
+    transferKind?: TransferKind;
     category: string;
     occurredAt: string;
     message: string;
@@ -204,6 +209,9 @@ export function TransactionModal({
 }) {
   const [direction, setDirection] = useState<"income" | "expense" | "transfer">(
     editing?.direction ?? prefill?.direction ?? defaultDirection ?? "expense",
+  );
+  const [transferKind, setTransferKind] = useState<TransferKind>(
+    editing?.transferKind ?? prefill?.transferKind ?? "internal",
   );
   const [amount, setAmount] = useState(
     editing ? String(editing.amount) : prefill?.amount ? String(prefill.amount) : "",
@@ -277,7 +285,7 @@ export function TransactionModal({
       setError("Nhập nguồn tiền / ngân hàng.");
       return;
     }
-    if (!editing && direction === "transfer") {
+    if (!editing && direction === "transfer" && transferKind === "internal") {
       if (!toSource.trim()) {
         setError("Chọn ví / tài khoản đích nhận tiền.");
         return;
@@ -299,9 +307,13 @@ export function TransactionModal({
       await onSave({
         sourceEventId: editing?.sourceEventId,
         source: source.trim(),
-        toSource: !editing && direction === "transfer" ? toSource.trim() : undefined,
+        toSource:
+          !editing && direction === "transfer" && transferKind === "internal"
+            ? toSource.trim()
+            : undefined,
         amount: numericAmount,
         direction,
+        transferKind: direction === "transfer" ? transferKind : undefined,
         category: category || "other",
         occurredAt: parsedDate.toISOString(),
         message: message.trim(),
@@ -402,16 +414,45 @@ export function TransactionModal({
               className={direction === "transfer" ? "active transfer" : ""}
               onClick={() => handleDirectionChange("transfer")}
             >
-              Chuyển nội bộ
+              Nội bộ / Ứng hộ
             </button>
           </div>
 
           {direction === "transfer" ? (
-            <p className="mf-transfer-hint">
-              {editing
-                ? "Chuyển nội bộ không tính vào tổng Thu nhập hay Chi tiêu tháng."
-                : "Chọn ví gửi và ví nhận — hệ thống tự động trừ ví gửi, cộng ví nhận và không tính trùng vào Thu/Chi tháng."}
-            </p>
+            <div className="mf-transfer-kind-wrap">
+              <div className="mf-type-switch three">
+                <button
+                  type="button"
+                  className={transferKind === "internal" ? "active transfer" : ""}
+                  onClick={() => setTransferKind("internal")}
+                >
+                  Chuyển 2 ví
+                </button>
+                <button
+                  type="button"
+                  className={transferKind === "lend" ? "active expense" : ""}
+                  onClick={() => setTransferKind("lend")}
+                >
+                  Ứng hộ / Cho vay
+                </button>
+                <button
+                  type="button"
+                  className={transferKind === "repay" ? "active income" : ""}
+                  onClick={() => setTransferKind("repay")}
+                >
+                  Hoàn tiền / Thu nợ
+                </button>
+              </div>
+              <p className="mf-transfer-hint">
+                {transferKind === "lend"
+                  ? "Trừ số dư ví đã chi hộ/cho vay nhưng không làm đội tổng Chi tiêu tháng."
+                  : transferKind === "repay"
+                    ? "Cộng lại số dư ví nhận hoàn tiền nhưng không làm đội tổng Thu nhập tháng."
+                    : editing
+                      ? "Chuyển nội bộ không tính vào tổng Thu nhập hay Chi tiêu tháng."
+                      : "Chọn ví gửi và ví nhận — hệ thống tự trừ ví gửi, cộng ví nhận và không tính trùng vào Thu/Chi tháng."}
+              </p>
+            </div>
           ) : null}
 
           <div className="mf-form-row">
@@ -467,10 +508,20 @@ export function TransactionModal({
             accounts={accounts}
             onChange={setSource}
             onCreateAccount={onCreateAccount}
-            label={direction === "transfer" && !editing ? "Từ tài khoản / ví (gửi tiền)" : undefined}
+            label={
+              direction === "transfer"
+                ? transferKind === "lend"
+                  ? "Từ ví ứng hộ / cho vay"
+                  : transferKind === "repay"
+                    ? "Vào ví nhận hoàn tiền / thu nợ"
+                    : !editing
+                      ? "Từ tài khoản / ví (gửi tiền)"
+                      : undefined
+                : undefined
+            }
           />
 
-          {direction === "transfer" && !editing ? (
+          {direction === "transfer" && transferKind === "internal" && !editing ? (
             <AccountPicker
               value={toSource}
               accounts={accounts}

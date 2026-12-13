@@ -200,9 +200,12 @@ export async function DELETE(request: NextRequest) {
     const db = await database();
     const result = await db
       .collection<UserAccountDoc>("accounts")
-      .deleteOne({ userId: user.id, id, isDefault: { $ne: true } });
+      .updateOne(
+        { userId: user.id, id, isDefault: { $ne: true }, active: { $ne: false } },
+        { $set: { active: false, updatedAt: new Date() } },
+      );
 
-    if (result.deletedCount === 0) {
+    if (result.matchedCount === 0) {
       return Response.json({ error: "Account not found." }, { status: 404 });
     }
     return Response.json({ ok: true });

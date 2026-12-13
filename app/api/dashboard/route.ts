@@ -197,8 +197,14 @@ export async function GET(request: NextRequest) {
         .toArray(),
     ]);
 
-    const [budgets, categories, accounts, allTimeAccountFlows, rulesCount, recurringDocs] = await Promise.all([
-      db.collection("budgets").find({ userId: user.id }, { projection: { _id: 0, userId: 0 } }).toArray(),
+    const [rawBudgets, categories, accounts, allTimeAccountFlows, rulesCount, recurringDocs] = await Promise.all([
+      db
+        .collection("budgets")
+        .find(
+          { userId: user.id, $or: [{ month }, { month: "" }, { month: null }, { month: { $exists: false } }] },
+          { projection: { _id: 0, userId: 0 } },
+        )
+        .toArray(),
       db
         .collection<UserCategory>("categories")
         .find({ userId: user.id }, { projection: { _id: 0, userId: 0, labelKey: 0, createdAt: 0, updatedAt: 0 } })
@@ -291,13 +297,42 @@ export async function GET(request: NextRequest) {
     const income = totalFor(totals, "income");
     const expenses = totalFor(totals, "expense");
 
+    // Merge per-month budgets cleanly: global defaults first, then selected-month overrides
+    const budgetMap = new Map<string, { category: string; monthlyLimit: number; month?: string }>();
+    for (const b of rawBudgets) {
+      const cat = String(b.category ?? "");
+      if (!cat) continue;
+      if (!b.month) {
+        budgetMap.set(cat, { category: cat, monthlyLimit: Number(b.monthlyLimit ?? 0), month: "" });
+      }
+    }
+    for (const b of rawBudgets) {
+      const cat = String(b.category ?? "");
+      if (!cat) continue;
+      if (b.month === month) {
+        budgetMap.set(cat, { category: cat, monthlyLimit: Number(b.monthlyLimit ?? 0), month });
+      }
+    }
+    const budgets = Array.from(budgetMap.values()).filter((b) => b.monthlyLimit > 0);
+
     // Deduplicate paired 2-wallet transfer legs so 1 transfer between two wallets
-    // isn't counted twice in transferCount / transferTotal.
+    // isn't counted twice in transferCount / transferTotal, and separate lend/repay totals.
     let transferTotal = 0;
     let transferCount = 0;
+    let lentTotal = 0;
+    let repaidTotal = 0;
     const seenTransferIds = new Set<string>();
     for (const row of monthRows) {
       if (row.direction !== "transfer") continue;
+      const amt = Number(row.amount ?? 0);
+      if (row.transferKind === "lend") {
+        lentTotal += amt;
+        continue;
+      }
+      if (row.transferKind === "repay") {
+        repaidTotal += amt;
+        continue;
+      }
       const evId = typeof row.sourceEventId === "string" ? row.sourceEventId : "";
       const pairId = typeof row.transferPairId === "string" ? row.transferPairId : "";
       if (evId && seenTransferIds.has(evId)) continue;
@@ -305,7 +340,7 @@ export async function GET(request: NextRequest) {
       if (evId) seenTransferIds.add(evId);
       if (pairId) seenTransferIds.add(pairId);
       transferCount += 1;
-      transferTotal += Number(row.amount ?? 0);
+      transferTotal += amt;
     }
 
     const prevIncome = totalFor(prevTotals, "income");
@@ -356,6 +391,8 @@ export async function GET(request: NextRequest) {
         transactionCount: countFor(totals, "income") + countFor(totals, "expense"),
         transferTotal,
         transferCount,
+        lentTotal,
+        repaidTotal,
       },
       prevSummary: {
         month: shiftMonth(month, -1),

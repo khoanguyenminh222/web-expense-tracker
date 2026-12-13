@@ -2988,6 +2988,7 @@ button { cursor: pointer; }
     grid-template-columns: 1fr;
   }
   .mf-modal-actions .mf-btn-danger,
+  .mf-modal-actions .mf-btn-soft,
   .mf-modal-actions .mf-btn-primary {
     flex: none;
     width: 100%;
@@ -2997,4 +2998,43 @@ button { cursor: pointer; }
   .mf-icon-picker-grid {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
+}
+
+/* Transfer kinds (Lend / Repay), Sidebar Security Actions, Apply Rules, Edit Recurring, Small Modal */
+.mf-transfer-kind-wrap {
+  display: grid;
+  gap: 8px;
+}
+.mf-tag.lend {
+  background: #fef3e7;
+  color: #b86b14;
+}
+.mf-tag.repay {
+  background: #e7f6ee;
+  color: #1f7a4a;
+}
+.mf-sidebar-sec-actions {
+  display: grid;
+  gap: 6px;
+}
+.mf-sidebar-sec-actions .mf-revoke-others-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.mf-rule-apply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.mf-recurring-submit-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.mf-modal.mf-modal-sm {
+  max-width: 440px;
 }

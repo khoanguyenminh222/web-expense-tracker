@@ -3,9 +3,11 @@ import "server-only";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { Collection, CreateIndexesOptions, Db, IndexSpecification, MongoClient } from "mongodb";
 
+const APP_INDEXES_VERSION = 2;
+
 const globalMongo = globalThis as typeof globalThis & {
   mongoClientPromise?: Promise<MongoClient>;
-  appIndexesReady?: boolean;
+  appIndexesVersion?: number;
 };
 
 const requestClients = new WeakMap<object, Promise<MongoClient>>();
@@ -50,7 +52,7 @@ async function ensureIndexSafe(
 }
 
 async function ensureAppIndexes(db: Db) {
-  if (globalMongo.appIndexesReady) return;
+  if (globalMongo.appIndexesVersion === APP_INDEXES_VERSION) return;
   try {
     const txCol = db.collection("transactions");
     try {
@@ -66,6 +68,22 @@ async function ensureAppIndexes(db: Db) {
       const code = err && typeof err === "object" && "code" in err ? (err as { code?: number }).code : undefined;
       if (code !== 26) {
         console.warn("Inspect/drop legacy sourceEventId index warning", err);
+      }
+    }
+
+    const budgetsCol = db.collection("budgets");
+    try {
+      const budgetIndexes = await budgetsCol.indexes();
+      for (const idx of budgetIndexes) {
+        const keys = Object.keys(idx.key ?? {});
+        if (idx.name && keys.length === 2 && keys.includes("userId") && keys.includes("category")) {
+          await budgetsCol.dropIndex(idx.name);
+        }
+      }
+    } catch (err) {
+      const code = err && typeof err === "object" && "code" in err ? (err as { code?: number }).code : undefined;
+      if (code !== 26) {
+        console.warn("Inspect/drop legacy budget index warning", err);
       }
     }
 
@@ -93,9 +111,9 @@ async function ensureAppIndexes(db: Db) {
         { name: "recurring_user_day" },
       ),
       ensureIndexSafe(
-        db.collection("budgets"),
-        { userId: 1, category: 1 },
-        { unique: true, name: "user_category_budget_unique" },
+        budgetsCol,
+        { userId: 1, month: 1, category: 1 },
+        { unique: true, name: "user_month_category_budget_unique" },
       ),
       ensureIndexSafe(
         db.collection("rate_limits"),
@@ -113,7 +131,7 @@ async function ensureAppIndexes(db: Db) {
         { unique: true, name: "web_handoffs_codeHash_unique" },
       ),
     ]);
-    globalMongo.appIndexesReady = true;
+    globalMongo.appIndexesVersion = APP_INDEXES_VERSION;
   } catch (err) {
     console.error("Ensure app indexes failed", err);
   }

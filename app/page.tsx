@@ -19,6 +19,7 @@ import {
   Eye,
   EyeOff,
   Inbox,
+  KeyRound,
   Landmark,
   LayoutDashboard,
   LayoutGrid,
@@ -32,6 +33,7 @@ import {
   Trash2,
   TrendingDown,
   TrendingUp,
+  X,
   Zap,
 } from "lucide-react";
 import {
@@ -55,6 +57,7 @@ import {
   TransactionModal,
   type EditableTransaction,
   type TransactionPrefill,
+  type TransferKind,
 } from "@/components/TransactionModal";
 import {
   CATEGORY_COLORS,
@@ -118,6 +121,7 @@ type Transaction = {
   isManual?: boolean;
   isRecurring?: boolean;
   transferSide?: "in" | "out";
+  transferKind?: TransferKind;
   counterpartySource?: string;
 };
 
@@ -178,6 +182,8 @@ type DashboardData = {
     transactionCount: number;
     transferTotal?: number;
     transferCount?: number;
+    lentTotal?: number;
+    repaidTotal?: number;
   };
   prevSummary?: PeriodTotals & { month?: string; transactionCount: number };
   mtdComparison?: { dayCutoff: number; current: PeriodTotals; previous: PeriodTotals };
@@ -320,6 +326,8 @@ export default function Home() {
     transactionCount: 0,
     transferTotal: 0,
     transferCount: 0,
+    lentTotal: 0,
+    repaidTotal: 0,
   });
   const [prevSummary, setPrevSummary] = useState<PeriodTotals>({ income: 0, expenses: 0, net: 0 });
   const [mtdComparison, setMtdComparison] = useState<{
@@ -403,8 +411,10 @@ export default function Home() {
   const [newRuleKeyword, setNewRuleKeyword] = useState("");
   const [newRuleCategory, setNewRuleCategory] = useState("food");
   const [savingRule, setSavingRule] = useState(false);
+  const [applyingRules, setApplyingRules] = useState(false);
 
   // Recurring form
+  const [editingRecurringId, setEditingRecurringId] = useState("");
   const [recTitle, setRecTitle] = useState("");
   const [recAmount, setRecAmount] = useState("");
   const [recIsVariable, setRecIsVariable] = useState(false);
@@ -415,6 +425,15 @@ export default function Home() {
   const [savingRecurring, setSavingRecurring] = useState(false);
   const [varApplyId, setVarApplyId] = useState("");
   const [varApplyAmount, setVarApplyAmount] = useState("");
+
+  // Change password modal
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [pwdCurrent, setPwdCurrent] = useState("");
+  const [pwdNew, setPwdNew] = useState("");
+  const [pwdConfirm, setPwdConfirm] = useState("");
+  const [pwdRevokeOthers, setPwdRevokeOthers] = useState(true);
+  const [pwdSaving, setPwdSaving] = useState(false);
+  const [pwdError, setPwdError] = useState("");
 
   const showMoney = useCallback(
     (amount: number, opts?: { signed?: "income" | "expense" | "net" }) => {
@@ -499,6 +518,8 @@ export default function Home() {
         transactionCount: data.summary.transactionCount,
         transferTotal: data.summary.transferTotal ?? 0,
         transferCount: data.summary.transferCount ?? 0,
+        lentTotal: data.summary.lentTotal ?? 0,
+        repaidTotal: data.summary.repaidTotal ?? 0,
       });
       setPrevSummary({
         income: data.prevSummary?.income ?? 0,
@@ -867,6 +888,7 @@ export default function Home() {
     toSource?: string;
     amount: number;
     direction: "income" | "expense" | "transfer";
+    transferKind?: TransferKind;
     category: string;
     occurredAt: string;
     message: string;
@@ -941,12 +963,13 @@ export default function Home() {
       const response = await fetch("/api/budgets", {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ category: budgetKey, monthlyLimit }),
+        body: JSON.stringify({ category: budgetKey, monthlyLimit, month: activeMonth }),
       });
       const data = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(data.error ?? "Không lưu được hạn mức.");
       await loadDashboard(selectedMonth);
       setEditingBudgetKey("");
+      flashToast(`Đã lưu hạn mức riêng cho ${formatMonthLabel(activeMonth)}.`);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Không lưu được hạn mức.");
     } finally {
@@ -1050,6 +1073,56 @@ export default function Home() {
     await loadRules();
   };
 
+  const handleApplyRules = async (scope: "month" | "all") => {
+    if (rules.length === 0) return;
+    setApplyingRules(true);
+    setError("");
+    try {
+      const res = await fetch("/api/rules/apply", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ scope, month: activeMonth }),
+      });
+      const data = (await res.json()) as {
+        updatedCount?: number;
+        scannedCount?: number;
+        error?: string;
+      };
+      if (!res.ok) throw new Error(data.error ?? "Không áp dụng được quy tắc.");
+      await loadDashboard(selectedMonth);
+      if (data.updatedCount) {
+        flashToast(
+          `Đã tự phân loại lại ${data.updatedCount}/${data.scannedCount ?? data.updatedCount} giao dịch “Khác”.`,
+        );
+      } else {
+        flashToast("Không có giao dịch “Khác” nào khớp từ khóa quy tắc hiện có.");
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi áp dụng quy tắc.");
+    } finally {
+      setApplyingRules(false);
+    }
+  };
+
+  const startEditRecurring = (item: RecurringItem) => {
+    setEditingRecurringId(item.id);
+    setRecTitle(item.title);
+    setRecAmount(item.amount > 0 ? String(item.amount) : "");
+    setRecIsVariable(Boolean(item.isVariable));
+    setRecDirection(item.direction);
+    setRecCategory(item.category);
+    setRecSource(item.source);
+    setRecDay(String(item.dayOfMonth));
+  };
+
+  const cancelEditRecurring = () => {
+    setEditingRecurringId("");
+    setRecTitle("");
+    setRecAmount("");
+    setRecIsVariable(false);
+    setRecDay("1");
+  };
+
   const handleCreateRecurring = async (e: React.FormEvent) => {
     e.preventDefault();
     const numAmount = recAmount.trim() ? Math.round(Number(recAmount)) : 0;
@@ -1064,10 +1137,12 @@ export default function Home() {
     setSavingRecurring(true);
     setError("");
     try {
+      const isEdit = Boolean(editingRecurringId);
       const res = await fetch("/api/recurring", {
-        method: "POST",
+        method: isEdit ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(isEdit ? { id: editingRecurringId } : {}),
           title: recTitle.trim(),
           amount: numAmount,
           isVariable: recIsVariable,
@@ -1079,19 +1154,59 @@ export default function Home() {
       });
       const data = (await res.json()) as { error?: string };
       if (!res.ok) throw new Error(data.error ?? "Không lưu được khoản định kỳ.");
-      setRecTitle("");
-      setRecAmount("");
-      setRecIsVariable(false);
+      cancelEditRecurring();
       await loadDashboard(selectedMonth);
       flashToast(
-        recIsVariable
-          ? "Đã thêm hóa đơn nhắc định kỳ (linh hoạt số tiền)."
-          : "Đã thêm khoản thu/chi định kỳ.",
+        isEdit
+          ? "Đã cập nhật khoản định kỳ."
+          : recIsVariable
+            ? "Đã thêm hóa đơn nhắc định kỳ (linh hoạt số tiền)."
+            : "Đã thêm khoản thu/chi định kỳ.",
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Lỗi lưu khoản định kỳ.");
     } finally {
       setSavingRecurring(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPwdError("");
+    if (pwdNew.length < 10) {
+      setPwdError("Mật khẩu mới cần ít nhất 10 ký tự.");
+      return;
+    }
+    if (pwdNew !== pwdConfirm) {
+      setPwdError("Mật khẩu xác nhận chưa khớp.");
+      return;
+    }
+    setPwdSaving(true);
+    try {
+      const res = await fetch("/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          currentPassword: pwdCurrent,
+          newPassword: pwdNew,
+          revokeOtherSessions: pwdRevokeOthers,
+        }),
+      });
+      const data = (await res.json()) as { revokedOthers?: number; error?: string };
+      if (!res.ok) throw new Error(data.error ?? "Không thể đổi mật khẩu.");
+      setPwdModalOpen(false);
+      setPwdCurrent("");
+      setPwdNew("");
+      setPwdConfirm("");
+      flashToast(
+        data.revokedOthers
+          ? `Đã đổi mật khẩu & đăng xuất ${data.revokedOthers} thiết bị khác.`
+          : "Đã đổi mật khẩu thành công.",
+      );
+    } catch (err) {
+      setPwdError(err instanceof Error ? err.message : "Lỗi đổi mật khẩu.");
+    } finally {
+      setPwdSaving(false);
     }
   };
 
@@ -1138,13 +1253,22 @@ export default function Home() {
     await loadDashboard(selectedMonth);
   };
 
+  const downloadFileUrl = (url: string) => {
+    const link = document.createElement("a");
+    link.href = url;
+    link.rel = "noopener";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  };
+
   const triggerCsvExport = (scope: "month" | "year") => {
     const year = (activeMonth || "2026").slice(0, 4);
     const url =
       scope === "year"
         ? `/api/transactions/export?year=${encodeURIComponent(year)}`
         : `/api/transactions/export?month=${encodeURIComponent(activeMonth)}`;
-    window.location.href = url;
+    downloadFileUrl(url);
   };
 
   const submitAuth = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -1197,6 +1321,8 @@ export default function Home() {
         transactionCount: 0,
         transferTotal: 0,
         transferCount: 0,
+        lentTotal: 0,
+        repaidTotal: 0,
       });
       setBudgetDrafts({});
       setEmail("");
@@ -1507,16 +1633,28 @@ export default function Home() {
   const renderTxRow = (item: Transaction, showTimeOnly = false) => {
     const cat = categoryById.get(item.category ?? "other");
     const isTransfer = item.direction === "transfer";
+    const isLend = isTransfer && item.transferKind === "lend";
+    const isRepay = isTransfer && item.transferKind === "repay";
     return (
       <article className="mf-tx-row" key={item.sourceEventId}>
         <div
           className={`mf-tx-icon ${item.direction}`}
           style={{
-            background: isTransfer ? "#eef2f8" : getSoftBgForColor(cat?.color ?? "#6b7c74"),
+            background: isLend
+              ? "#fef3e7"
+              : isRepay
+                ? "#e7f6ee"
+                : isTransfer
+                  ? "#eef2f8"
+                  : getSoftBgForColor(cat?.color ?? "#6b7c74"),
           }}
         >
           {isTransfer ? (
-            <ArrowLeftRight size={17} color="#3b6cb7" strokeWidth={2} />
+            <ArrowLeftRight
+              size={17}
+              color={isLend ? "#b86b14" : isRepay ? "#1f7a4a" : "#3b6cb7"}
+              strokeWidth={2}
+            />
           ) : (
             <CategoryIcon name={cat?.icon ?? "apps-outline"} size={18} color={cat?.color ?? "#6b7c74"} />
           )}
@@ -1525,12 +1663,16 @@ export default function Home() {
           <b>
             {item.source}
             {isTransfer ? (
-              <span className="mf-tag transfer">
-                {item.transferSide === "out"
-                  ? "Chuyển đi"
-                  : item.transferSide === "in"
-                    ? "Nhận về"
-                    : "Chuyển nội bộ"}
+              <span className={`mf-tag ${isLend ? "lend" : isRepay ? "repay" : "transfer"}`}>
+                {isLend
+                  ? "Ứng hộ / Cho vay"
+                  : isRepay
+                    ? "Hoàn tiền / Thu nợ"
+                    : item.transferSide === "out"
+                      ? "Chuyển đi"
+                      : item.transferSide === "in"
+                        ? "Nhận về"
+                        : "Chuyển nội bộ"}
               </span>
             ) : null}
             {item.isRecurring ? <span className="mf-tag recurring">Định kỳ</span> : null}
@@ -1538,7 +1680,14 @@ export default function Home() {
           </b>
           {item.message ? <p className="mf-tx-msg">{item.message}</p> : null}
           <small>
-            {isTransfer ? "Không tính vào Thu/Chi" : cat?.label ?? "Khác"} ·{" "}
+            {isLend
+              ? "Không tính vào Chi tháng"
+              : isRepay
+                ? "Không tính vào Thu tháng"
+                : isTransfer
+                  ? "Không tính vào Thu/Chi"
+                  : cat?.label ?? "Khác"}{" "}
+            ·{" "}
             {showTimeOnly
               ? timeOnlyFormat.format(new Date(item.occurredAt))
               : dateFormat.format(new Date(item.occurredAt))}
@@ -1580,6 +1729,7 @@ export default function Home() {
                   source: item.source,
                   amount: item.amount,
                   direction: item.direction,
+                  transferKind: item.transferKind,
                   category: item.category ?? "other",
                   occurredAt: item.occurredAt,
                   message: item.message,
@@ -1658,34 +1808,49 @@ export default function Home() {
               <LogOut size={16} />
             </button>
           </div>
-          <button
-            type="button"
-            className="mf-revoke-others-btn"
-            onClick={async () => {
-              if (
-                !window.confirm(
-                  "Thu hồi toàn bộ phiên đăng nhập trên các thiết bị khác (điện thoại / trình duyệt khác)? Phiên hiện tại vẫn giữ nguyên.",
-                )
-              ) {
-                return;
-              }
-              const res = await fetch("/api/auth/logout", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ scope: "others" }),
-              });
-              if (res.ok) {
-                const data = (await res.json()) as { revokedCount?: number };
-                flashToast(
-                  data.revokedCount
-                    ? `Đã đăng xuất ${data.revokedCount} thiết bị khác.`
-                    : "Không có thiết bị nào khác đang đăng nhập.",
-                );
-              }
-            }}
-          >
-            Đăng xuất thiết bị khác
-          </button>
+          <div className="mf-sidebar-sec-actions">
+            <button
+              type="button"
+              className="mf-revoke-others-btn"
+              onClick={() => {
+                setPwdError("");
+                setPwdCurrent("");
+                setPwdNew("");
+                setPwdConfirm("");
+                setPwdModalOpen(true);
+              }}
+            >
+              <KeyRound size={13} /> Đổi mật khẩu
+            </button>
+            <button
+              type="button"
+              className="mf-revoke-others-btn"
+              onClick={async () => {
+                if (
+                  !window.confirm(
+                    "Thu hồi toàn bộ phiên đăng nhập trên các thiết bị khác (điện thoại / trình duyệt khác)? Phiên hiện tại vẫn giữ nguyên.",
+                  )
+                ) {
+                  return;
+                }
+                const res = await fetch("/api/auth/logout", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ scope: "others" }),
+                });
+                if (res.ok) {
+                  const data = (await res.json()) as { revokedCount?: number };
+                  flashToast(
+                    data.revokedCount
+                      ? `Đã đăng xuất ${data.revokedCount} thiết bị khác.`
+                      : "Không có thiết bị nào khác đang đăng nhập.",
+                  );
+                }
+              }}
+            >
+              Đăng xuất thiết bị khác
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -1712,6 +1877,21 @@ export default function Home() {
               aria-label={hideBalances ? "Hiện số tiền" : "Ẩn số tiền"}
             >
               {hideBalances ? <Eye size={16} /> : <EyeOff size={16} />}
+            </button>
+            <button
+              type="button"
+              className="mf-icon-btn"
+              onClick={() => {
+                setPwdError("");
+                setPwdCurrent("");
+                setPwdNew("");
+                setPwdConfirm("");
+                setPwdModalOpen(true);
+              }}
+              title="Đổi mật khẩu"
+              aria-label="Đổi mật khẩu"
+            >
+              <KeyRound size={16} />
             </button>
             <button
               type="button"
@@ -1878,9 +2058,23 @@ export default function Home() {
                     ) : (
                       <span className="mf-balance-foot">Thu nhập trừ chi tiêu</span>
                     )}
-                    {monthlySummary.transferCount > 0 ? (
+                    {monthlySummary.transferCount > 0 ||
+                    monthlySummary.lentTotal > 0 ||
+                    monthlySummary.repaidTotal > 0 ? (
                       <p className="mf-balance-foot mf-balance-transfer-note">
-                        Đã tách riêng {monthlySummary.transferCount} lượt chuyển nội bộ
+                        {[
+                          monthlySummary.transferCount > 0
+                            ? `Đã tách riêng ${monthlySummary.transferCount} lượt chuyển nội bộ`
+                            : "",
+                          monthlySummary.lentTotal > 0
+                            ? `Ứng hộ ${showCompact(monthlySummary.lentTotal)}`
+                            : "",
+                          monthlySummary.repaidTotal > 0
+                            ? `Thu hoàn ${showCompact(monthlySummary.repaidTotal)}`
+                            : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </p>
                     ) : null}
                   </div>
@@ -2989,6 +3183,27 @@ export default function Home() {
                       Khi thông báo ngân hàng/ví chứa từ khóa bên dưới, hệ thống tự động gán đúng danh mục bạn chọn
                     </p>
                   </div>
+                  {rules.length > 0 ? (
+                    <div className="mf-rule-apply-actions">
+                      <button
+                        type="button"
+                        className="mf-btn-soft"
+                        disabled={applyingRules}
+                        onClick={() => void handleApplyRules("month")}
+                      >
+                        <Sparkles size={14} />
+                        {applyingRules ? "Đang áp dụng…" : `Áp dụng cho GD “Khác” (${monthLabel})`}
+                      </button>
+                      <button
+                        type="button"
+                        className="mf-btn-ghost sm"
+                        disabled={applyingRules}
+                        onClick={() => void handleApplyRules("all")}
+                      >
+                        Áp dụng mọi tháng
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
 
                 <form className="mf-rule-create" onSubmit={handleAddRule}>
@@ -3712,6 +3927,10 @@ export default function Home() {
                 </p>
               )}
 
+              <p className="mf-balance-foot" style={{ marginTop: 6 }}>
+                Hạn mức được lưu riêng cho {monthLabel} — thay đổi không làm ảnh hưởng lịch sử các tháng cũ.
+              </p>
+
               {editingBudgetKey === TOTAL_BUDGET_KEY ? (
                 <div className="mf-inline-budget-form dark">
                   <input
@@ -3890,9 +4109,18 @@ export default function Home() {
             <section className="mf-panel">
               <div className="mf-panel-head">
                 <div>
-                  <h2>Thêm khoản thu/chi định kỳ</h2>
-                  <p>VD: Tiền thuê nhà, Điện nước, Internet, Gym, Netflix, Lương tháng…</p>
+                  <h2>{editingRecurringId ? "Chỉnh sửa khoản định kỳ" : "Thêm khoản thu/chi định kỳ"}</h2>
+                  <p>
+                    {editingRecurringId
+                      ? "Cập nhật số tiền, ngày nhắc hoặc ví mặc định cho khoản định kỳ này"
+                      : "VD: Tiền thuê nhà, Điện nước, Internet, Gym, Netflix, Lương tháng…"}
+                  </p>
                 </div>
+                {editingRecurringId ? (
+                  <button type="button" className="mf-btn-ghost sm" onClick={cancelEditRecurring}>
+                    Hủy sửa
+                  </button>
+                ) : null}
               </div>
 
               <form className="mf-recurring-form" onSubmit={handleCreateRecurring}>
@@ -4010,9 +4238,24 @@ export default function Home() {
                   onCreateAccount={createUserAccount}
                 />
 
-                <button type="submit" className="mf-btn-primary" disabled={savingRecurring}>
-                  <Plus size={15} /> Lưu khoản định kỳ
-                </button>
+                <div className="mf-recurring-submit-row">
+                  <button type="submit" className="mf-btn-primary" disabled={savingRecurring}>
+                    {editingRecurringId ? (
+                      <>
+                        <Check size={15} /> Lưu thay đổi
+                      </>
+                    ) : (
+                      <>
+                        <Plus size={15} /> Lưu khoản định kỳ
+                      </>
+                    )}
+                  </button>
+                  {editingRecurringId ? (
+                    <button type="button" className="mf-btn-soft" onClick={cancelEditRecurring}>
+                      Hủy sửa
+                    </button>
+                  ) : null}
+                </div>
               </form>
             </section>
 
@@ -4128,6 +4371,14 @@ export default function Home() {
                           ) : null}
                           <button
                             type="button"
+                            className="mf-icon-btn"
+                            onClick={() => startEditRecurring(item)}
+                            title="Sửa khoản định kỳ"
+                          >
+                            <Pencil size={15} />
+                          </button>
+                          <button
+                            type="button"
                             className="mf-icon-btn danger"
                             onClick={() => void handleDeleteRecurring(item.id, item.title)}
                             title="Xóa khoản định kỳ"
@@ -4168,9 +4419,7 @@ export default function Home() {
               <button
                 type="button"
                 className="mf-btn-soft"
-                onClick={() => {
-                  window.location.href = `/api/transactions/export?year=${selectedYear}`;
-                }}
+                onClick={() => downloadFileUrl(`/api/transactions/export?year=${selectedYear}`)}
               >
                 <Download size={14} /> Xuất CSV năm {selectedYear}
               </button>
@@ -4324,6 +4573,92 @@ export default function Home() {
           KASH · Quản lý thu chi thông minh, đồng bộ tự động Android & Web
         </footer>
       </section>
+
+      {pwdModalOpen ? (
+        <div
+          className="mf-modal-backdrop"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPwdModalOpen(false);
+          }}
+        >
+          <section className="mf-modal mf-modal-sm" role="dialog" aria-modal="true">
+            <div className="mf-modal-head">
+              <div>
+                <span className="mf-eyebrow">BẢO MẬT TÀI KHOẢN</span>
+                <h2>Đổi mật khẩu</h2>
+              </div>
+              <button
+                type="button"
+                className="mf-close-btn"
+                onClick={() => setPwdModalOpen(false)}
+                aria-label="Đóng"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <form onSubmit={handleChangePassword} className="mf-form">
+              <label>
+                Mật khẩu hiện tại
+                <input
+                  type="password"
+                  required
+                  autoComplete="current-password"
+                  value={pwdCurrent}
+                  onChange={(e) => setPwdCurrent(e.target.value)}
+                  placeholder="Nhập mật khẩu đang dùng"
+                />
+              </label>
+              <label>
+                Mật khẩu mới (tối thiểu 10 ký tự)
+                <input
+                  type="password"
+                  required
+                  minLength={10}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={pwdNew}
+                  onChange={(e) => setPwdNew(e.target.value)}
+                  placeholder="Ít nhất 10 ký tự"
+                />
+              </label>
+              <label>
+                Xác nhận mật khẩu mới
+                <input
+                  type="password"
+                  required
+                  minLength={10}
+                  maxLength={128}
+                  autoComplete="new-password"
+                  value={pwdConfirm}
+                  onChange={(e) => setPwdConfirm(e.target.value)}
+                  placeholder="Nhập lại mật khẩu mới"
+                />
+              </label>
+              <label className="mf-checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={pwdRevokeOthers}
+                  onChange={(e) => setPwdRevokeOthers(e.target.checked)}
+                />
+                <span>Đăng xuất tất cả thiết bị khác sau khi đổi mật khẩu</span>
+              </label>
+              {pwdError ? <p className="mf-form-error">{pwdError}</p> : null}
+              <div className="mf-modal-actions">
+                <button
+                  type="button"
+                  className="mf-btn-soft"
+                  onClick={() => setPwdModalOpen(false)}
+                >
+                  Hủy
+                </button>
+                <button type="submit" className="mf-btn-primary" disabled={pwdSaving}>
+                  {pwdSaving ? "Đang lưu…" : "Cập nhật mật khẩu"}
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+      ) : null}
 
       {txModalState.open ? (
         <TransactionModal

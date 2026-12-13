@@ -7,7 +7,7 @@ import { database } from "@/lib/mongodb";
 
 const SESSION_COOKIE = "expense_session";
 const SESSION_DAYS = 30;
-const MAX_SESSIONS_PER_USER = 10;
+const MAX_SESSIONS_PER_USER = 20;
 
 type UserRecord = {
   _id: ObjectId;

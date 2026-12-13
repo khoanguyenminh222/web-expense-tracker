@@ -183,6 +183,116 @@ export async function POST(request: NextRequest) {
   }
 }
 
+export async function PATCH(request: NextRequest) {
+  try {
+    const user = await getAuthenticatedUser(request);
+    if (!user) return Response.json({ error: "Unauthenticated." }, { status: 401 });
+
+    let payload: unknown;
+    try {
+      payload = await request.json();
+    } catch {
+      return Response.json({ error: "Invalid JSON." }, { status: 400 });
+    }
+    if (!payload || typeof payload !== "object") {
+      return Response.json({ error: "Invalid body." }, { status: 400 });
+    }
+    const body = payload as Record<string, unknown>;
+    const id = typeof body.id === "string" ? body.id : "";
+    if (!ObjectId.isValid(id)) {
+      return Response.json({ error: "Invalid recurring id." }, { status: 400 });
+    }
+
+    const db = await database();
+    const col = db.collection("recurring");
+    const existing = await col.findOne({ _id: new ObjectId(id), userId: user.id });
+    if (!existing) {
+      return Response.json({ error: "Không tìm thấy khoản định kỳ." }, { status: 404 });
+    }
+
+    const title =
+      body.title !== undefined
+        ? typeof body.title === "string"
+          ? body.title.trim().slice(0, 80)
+          : ""
+        : String(existing.title ?? "");
+    const source =
+      body.source !== undefined
+        ? typeof body.source === "string"
+          ? body.source.trim().slice(0, 80) || "Tiền mặt"
+          : "Tiền mặt"
+        : String(existing.source ?? "Tiền mặt");
+    const isVariable = body.isVariable !== undefined ? Boolean(body.isVariable) : Boolean(existing.isVariable);
+    const rawAmount =
+      body.amount !== undefined
+        ? body.amount === "" || body.amount === null
+          ? 0
+          : Number(body.amount)
+        : Number(existing.amount ?? 0);
+    const amount = isVariable && (!Number.isFinite(rawAmount) || rawAmount <= 0) ? 0 : Math.round(rawAmount);
+    const direction =
+      body.direction !== undefined
+        ? body.direction === "income" || body.direction === "expense"
+          ? body.direction
+          : null
+        : existing.direction;
+    const dayOfMonth =
+      body.dayOfMonth !== undefined ? Number(body.dayOfMonth) : Number(existing.dayOfMonth ?? 1);
+    const note =
+      body.note !== undefined
+        ? typeof body.note === "string"
+          ? body.note.trim().slice(0, 200)
+          : ""
+        : String(existing.note ?? "");
+    let category =
+      body.category !== undefined && isExpenseCategory(body.category)
+        ? body.category
+        : String(existing.category ?? "bills");
+
+    if (
+      !title ||
+      !Number.isSafeInteger(amount) ||
+      (!isVariable && amount <= 0) ||
+      amount < 0 ||
+      amount > 1_000_000_000_000 ||
+      (direction !== "income" && direction !== "expense") ||
+      !Number.isInteger(dayOfMonth) ||
+      dayOfMonth < 1 ||
+      dayOfMonth > 31
+    ) {
+      return Response.json({ error: "Thông tin khoản định kỳ chưa hợp lệ." }, { status: 400 });
+    }
+
+    await ensureDefaultCategories(db, user.id);
+    if (!(await db.collection("categories").findOne({ userId: user.id, id: category }))) {
+      category = "other";
+    }
+
+    await col.updateOne(
+      { _id: existing._id, userId: user.id },
+      {
+        $set: {
+          title,
+          source,
+          amount,
+          isVariable,
+          direction,
+          category,
+          dayOfMonth,
+          note,
+          ...(body.active !== undefined ? { active: Boolean(body.active) } : {}),
+          updatedAt: new Date(),
+        },
+      },
+    );
+
+    return Response.json({ ok: true });
+  } catch (error) {
+    console.error("Update recurring failed", error);
+    return Response.json({ error: "Could not update recurring item." }, { status: 500 });
+  }
+}
+
 export async function DELETE(request: NextRequest) {
   try {
     const user = await getAuthenticatedUser(request);

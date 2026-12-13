@@ -120,6 +120,10 @@ export async function POST(request: NextRequest) {
       body.direction === "income" || body.direction === "expense" || body.direction === "transfer"
         ? body.direction
         : null;
+    const transferKind =
+      body.transferKind === "lend" || body.transferKind === "repay" || body.transferKind === "internal"
+        ? body.transferKind
+        : undefined;
     const rawDate = body.occurredAt;
     const occurredDate =
       typeof rawDate === "number"
@@ -176,7 +180,13 @@ export async function POST(request: NextRequest) {
 
     // If manual internal transfer has a destination wallet (toSource != source),
     // record BOTH legs (out from source, in to toSource) so both wallet balances update accurately!
-    if (direction === "transfer" && toSource && toSource.toLowerCase() !== source.toLowerCase()) {
+    if (
+      direction === "transfer" &&
+      transferKind !== "lend" &&
+      transferKind !== "repay" &&
+      toSource &&
+      toSource.toLowerCase() !== source.toLowerCase()
+    ) {
       const pairEventId = `${sourceEventId}_in`.slice(0, 100);
       const outDoc = {
         sourceEventId,
@@ -229,9 +239,13 @@ export async function POST(request: NextRequest) {
 
     const singleTransferSide =
       direction === "transfer"
-        ? body.transferSide === "in" || body.transferSide === "out"
-          ? body.transferSide
-          : inferTransferSideFromText(message) ?? "out"
+        ? transferKind === "lend"
+          ? "out"
+          : transferKind === "repay"
+            ? "in"
+            : body.transferSide === "in" || body.transferSide === "out"
+              ? body.transferSide
+              : inferTransferSideFromText(message) ?? "out"
         : undefined;
 
     const doc = {
@@ -241,6 +255,7 @@ export async function POST(request: NextRequest) {
       amount,
       direction,
       ...(singleTransferSide ? { transferSide: singleTransferSide } : {}),
+      ...(direction === "transfer" && transferKind ? { transferKind } : {}),
       category,
       currency: "VND" as const,
       occurredAt: occurredDate,
@@ -399,17 +414,35 @@ export async function PATCH(request: NextRequest) {
       updates.transferSide = body.transferSide;
     }
 
+    if (body.transferKind !== undefined) {
+      if (body.transferKind === "internal" || body.transferKind === "lend" || body.transferKind === "repay") {
+        updates.transferKind = body.transferKind;
+        if (body.transferKind === "lend") updates.transferSide = "out";
+        else if (body.transferKind === "repay") updates.transferSide = "in";
+      }
+    }
+
     if (leavingTransfer && pairDoc) {
+      // Preserve pairDoc's transferSide (in/out) so wallet balance math stays accurate!
+      const preservedPairSide =
+        pairDoc.transferSide === "in" || pairDoc.transferSide === "out"
+          ? pairDoc.transferSide
+          : existing.transferSide === "out"
+            ? "in"
+            : "out";
       await Promise.all([
         collection.updateOne(
           { _id: existing._id },
-          { $set: updates, $unset: { transferPairId: "", transferSide: "", counterpartySource: "" } },
+          {
+            $set: updates,
+            $unset: { transferPairId: "", transferSide: "", counterpartySource: "", transferKind: "" },
+          },
         ),
         collection.updateOne(
           { _id: pairDoc._id },
           {
-            $set: { updatedAt: new Date() },
-            $unset: { transferPairId: "", transferSide: "", counterpartySource: "" },
+            $set: { updatedAt: new Date(), transferSide: preservedPairSide },
+            $unset: { transferPairId: "", counterpartySource: "" },
           },
         ),
       ]);

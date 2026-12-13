@@ -61,8 +61,15 @@ export async function GET(request: NextRequest) {
     ]);
 
     const catMap = new Map(cats.map((c) => [c.id, c.label]));
-    const dirLabel = (dir: string) =>
-      dir === "income" ? "Tiền vào" : dir === "transfer" ? "Chuyển nội bộ" : "Tiền ra";
+    const dirLabel = (dir: string, transferKind?: unknown) => {
+      if (dir === "income") return "Tiền vào";
+      if (dir === "transfer") {
+        if (transferKind === "lend") return "Ứng hộ / Cho vay";
+        if (transferKind === "repay") return "Hoàn tiền / Thu nợ";
+        return "Chuyển nội bộ";
+      }
+      return "Tiền ra";
+    };
 
     const dtFmt = new Intl.DateTimeFormat("vi-VN", {
       timeZone: "Asia/Ho_Chi_Minh",
@@ -87,7 +94,7 @@ export async function GET(request: NextRequest) {
       const dateStr = r.occurredAt instanceof Date ? dtFmt.format(r.occurredAt) : String(r.occurredAt ?? "");
       return [
         csvCell(dateStr),
-        csvCell(dirLabel(String(r.direction))),
+        csvCell(dirLabel(String(r.direction), r.transferKind)),
         Number(r.amount) || 0,
         csvCell(catMap.get(String(r.category ?? "other")) ?? String(r.category ?? "Khác")),
         csvCell(r.source ?? ""),

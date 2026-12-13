@@ -41,6 +41,17 @@ export async function POST(request: NextRequest) {
   const toSource = typeof transaction.toSource === "string" ? transaction.toSource.trim().slice(0, 80) : "";
   const amount = transaction.amount;
   const rawDirection = String(transaction.direction);
+  const transferKind: "internal" | "lend" | "repay" | undefined =
+    rawDirection === "transfer" &&
+    (transaction.transferKind === "lend" ||
+      transaction.transferKind === "repay" ||
+      transaction.transferKind === "internal")
+      ? transaction.transferKind
+      : undefined;
+  const isInternalTwoLeg =
+    rawDirection === "transfer" &&
+    (!transferKind || transferKind === "internal") &&
+    toSource.length >= 2;
   const occurredAt = transaction.occurredAt;
   const message = typeof transaction.message === "string" ? transaction.message.trim().slice(0, 500) : "";
   const note = typeof transaction.note === "string" ? transaction.note.trim().slice(0, 200) : "";
@@ -59,7 +70,7 @@ export async function POST(request: NextRequest) {
   ) {
     return Response.json({ error: "Transaction fields are invalid." }, { status: 400 });
   }
-  if (rawDirection === "transfer" && toSource && toSource.toLowerCase() === source.toLowerCase()) {
+  if (isInternalTwoLeg && toSource.toLowerCase() === source.toLowerCase()) {
     return Response.json(
       { error: "Ví nguồn và ví đích không được trùng nhau." },
       { status: 400 },
@@ -81,9 +92,7 @@ export async function POST(request: NextRequest) {
     await Promise.all([
       ensureDefaultCategories(db, user.id),
       ensureAccountForSource(db, user.id, source),
-      ...(direction === "transfer" && toSource.length >= 2
-        ? [ensureAccountForSource(db, user.id, toSource)]
-        : []),
+      ...(isInternalTwoLeg ? [ensureAccountForSource(db, user.id, toSource)] : []),
     ]);
 
     // 1. Apply user's learned auto-categorization rules if not a manual entry.
@@ -114,7 +123,7 @@ export async function POST(request: NextRequest) {
     const occurredDate = new Date(Number(occurredAt));
 
     // Manual 2-wallet transfer from Mobile: insert BOTH out/in legs so wallet balances stay accurate!
-    if (direction === "transfer" && toSource && toSource.toLowerCase() !== source.toLowerCase()) {
+    if (isInternalTwoLeg && toSource.toLowerCase() !== source.toLowerCase()) {
       const pairId = `${sourceEventId}_in`.slice(0, 100);
       await Promise.all([
         collection.updateOne(
@@ -127,6 +136,7 @@ export async function POST(request: NextRequest) {
               counterpartySource: toSource,
               amount: Number(amount),
               direction: "transfer",
+              transferKind: "internal",
               transferSide: "out",
               transferPairId: pairId,
               category: "other",
@@ -150,6 +160,7 @@ export async function POST(request: NextRequest) {
               counterpartySource: source,
               amount: Number(amount),
               direction: "transfer",
+              transferKind: "internal",
               transferSide: "in",
               transferPairId: sourceEventId,
               category: "other",
@@ -203,11 +214,25 @@ export async function POST(request: NextRequest) {
     }
 
     if (direction === "transfer" && !transferSide) {
-      transferSide =
-        transaction.transferSide === "in" || transaction.transferSide === "out"
-          ? transaction.transferSide
-          : inferTransferSideFromText(message) ?? "out";
+      if (transferKind === "lend") {
+        transferSide = "out";
+      } else if (transferKind === "repay") {
+        transferSide = "in";
+      } else {
+        transferSide =
+          transaction.transferSide === "in" || transaction.transferSide === "out"
+            ? transaction.transferSide
+            : inferTransferSideFromText(message) ?? "out";
+      }
     }
+
+    const finalMessage =
+      message ||
+      (transferKind === "lend"
+        ? "Ứng hộ / Cho vay"
+        : transferKind === "repay"
+          ? "Hoàn tiền / Thu nợ"
+          : "");
 
     const result = await collection.updateOne(
       { userId: user.id, sourceEventId },
@@ -221,11 +246,12 @@ export async function POST(request: NextRequest) {
           category,
           currency: "VND",
           occurredAt: occurredDate,
-          ...(message ? { message } : {}),
+          ...(finalMessage ? { message: finalMessage } : {}),
           ...(note ? { note } : {}),
           ...(isManual ? { isManual: true } : {}),
           ...(matchedTransferId ? { transferPairId: matchedTransferId } : {}),
           ...(transferSide ? { transferSide } : {}),
+          ...(direction === "transfer" && transferKind ? { transferKind } : {}),
           createdAt: new Date(),
         },
       },

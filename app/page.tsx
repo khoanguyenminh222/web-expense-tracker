@@ -31,6 +31,7 @@ import {
   Pencil,
   Plus,
   Repeat,
+  Search,
   Sparkles,
   Tags,
   Target,
@@ -59,6 +60,7 @@ import { CategoryIcon } from "@/components/CategoryIcon";
 import { KashLogo } from "@/components/KashLogo";
 import {
   TransactionModal,
+  type CounterpartyHintOption,
   type EditableTransaction,
   type TransactionPrefill,
   type TransferKind,
@@ -165,12 +167,14 @@ type LendingPersonSummary = {
   status: "open" | "settled" | "overpaid";
   count: number;
   lastActivityAt: string;
+  hasMoreTransactions?: boolean;
   transactions: LendingTransactionItem[];
 };
 
 type LendingReportData = {
   summary: LendingOverviewStats;
   people: LendingPersonSummary[];
+  counterpartyHints?: CounterpartyHintOption[];
   counterpartySuggestions: string[];
 };
 
@@ -244,6 +248,7 @@ type DashboardData = {
   budgets: Array<{ category: ExpenseCategory; monthlyLimit: number }>;
   rulesCount?: number;
   lendingSummary?: LendingOverviewStats;
+  counterpartyHints?: CounterpartyHintOption[];
   counterpartySuggestions?: string[];
   recurring?: RecurringItem[];
   transactions: Transaction[];
@@ -446,11 +451,14 @@ export default function Home() {
     totalPeople: 0,
     totalTransactions: 0,
   });
+  const [counterpartyHints, setCounterpartyHints] = useState<CounterpartyHintOption[]>([]);
   const [counterpartySuggestions, setCounterpartySuggestions] = useState<string[]>([]);
   const [lendingReport, setLendingReport] = useState<LendingReportData | null>(null);
   const [loadingLending, setLoadingLending] = useState(false);
-  const [lendingFilter, setLendingFilter] = useState<"all" | "open" | "settled">("all");
+  const [loadingPersonKey, setLoadingPersonKey] = useState("");
+  const [lendingFilter, setLendingFilter] = useState<"all" | "open" | "settled">("open");
   const [lendingSearch, setLendingSearch] = useState("");
+  const [lendingSearchFocused, setLendingSearchFocused] = useState(false);
   const [expandedLendingKey, setExpandedLendingKey] = useState<string>("");
 
   // Modals & forms
@@ -566,82 +574,108 @@ export default function Home() {
     }
   }, []);
 
-  const loadDashboard = useCallback(async (monthKey: string) => {
-    setLoading(true);
-    setError("");
-    try {
-      const qs = monthKey ? `?month=${encodeURIComponent(monthKey)}` : "";
-      const response = await fetch(`/api/dashboard${qs}`, { cache: "no-store" });
-      if (response.status === 401) {
-        setAccount(null);
-        setTransactions([]);
-        return false;
-      }
-      if (!response.ok) throw new Error("Không tải được giao dịch. Kiểm tra kết nối máy chủ.");
-      const data = (await response.json()) as DashboardData;
-      setLoadedMonth(data.month);
-      setTransactions(data.transactions);
-      setMonthlySummary({
-        income: data.summary.income,
-        expenses: data.summary.expenses,
-        savingsRate: data.summary.savingsRate ?? 0,
-        transactionCount: data.summary.transactionCount,
-        transferTotal: data.summary.transferTotal ?? 0,
-        transferCount: data.summary.transferCount ?? 0,
-        lentTotal: data.summary.lentTotal ?? 0,
-        repaidTotal: data.summary.repaidTotal ?? 0,
+  const applyDashboardSnapshot = useCallback((data: DashboardData) => {
+    setLoadedMonth(data.month);
+    setTransactions(data.transactions);
+    setMonthlySummary({
+      income: data.summary.income,
+      expenses: data.summary.expenses,
+      savingsRate: data.summary.savingsRate ?? 0,
+      transactionCount: data.summary.transactionCount,
+      transferTotal: data.summary.transferTotal ?? 0,
+      transferCount: data.summary.transferCount ?? 0,
+      lentTotal: data.summary.lentTotal ?? 0,
+      repaidTotal: data.summary.repaidTotal ?? 0,
+    });
+    setPrevSummary({
+      income: data.prevSummary?.income ?? 0,
+      expenses: data.prevSummary?.expenses ?? 0,
+      net: data.prevSummary?.net ?? 0,
+    });
+    if (data.mtdComparison) setMtdComparison(data.mtdComparison);
+    if (data.yoySummary) {
+      setYoySummary({
+        month: data.yoySummary.month,
+        income: data.yoySummary.income,
+        expenses: data.yoySummary.expenses,
+        net: data.yoySummary.net,
       });
-      setPrevSummary({
-        income: data.prevSummary?.income ?? 0,
-        expenses: data.prevSummary?.expenses ?? 0,
-        net: data.prevSummary?.net ?? 0,
-      });
-      if (data.mtdComparison) setMtdComparison(data.mtdComparison);
-      if (data.yoySummary) {
-        setYoySummary({
-          month: data.yoySummary.month,
-          income: data.yoySummary.income,
-          expenses: data.yoySummary.expenses,
-          net: data.yoySummary.net,
-        });
-      }
-      setTrend6Months(data.trend6Months ?? []);
-      setCategorySummary(data.categories);
-      setSources(data.sources ?? []);
-      if (data.accounts && data.accounts.length > 0) {
-        setAccounts(data.accounts);
-      }
-      if (data.lendingSummary) {
-        setLendingSummary(data.lendingSummary);
-      }
-      if (Array.isArray(data.counterpartySuggestions)) {
-        setCounterpartySuggestions(data.counterpartySuggestions);
-      }
-      setRecurringItems(data.recurring ?? []);
-      setCategoryDrafts(
-        Object.fromEntries(
-          data.categories.map((c) => [
-            c.id,
-            {
-              label: c.label,
-              color: c.color,
-              icon: c.icon ?? "pricetag-outline",
-              direction: c.direction ?? "expense",
-            },
-          ]),
-        ),
-      );
-      setBudgetDrafts(
-        Object.fromEntries(data.budgets.map((b) => [b.category, String(b.monthlyLimit)])),
-      );
-      return true;
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "Có lỗi xảy ra.");
-      return false;
-    } finally {
-      setLoading(false);
     }
+    setTrend6Months(data.trend6Months ?? []);
+    setCategorySummary(data.categories);
+    setSources(data.sources ?? []);
+    if (data.accounts && data.accounts.length > 0) {
+      setAccounts(data.accounts);
+    }
+    if (data.lendingSummary) {
+      setLendingSummary(data.lendingSummary);
+    }
+    if (Array.isArray(data.counterpartyHints)) {
+      setCounterpartyHints(data.counterpartyHints);
+    }
+    if (Array.isArray(data.counterpartySuggestions)) {
+      setCounterpartySuggestions(data.counterpartySuggestions);
+    }
+    setRecurringItems(data.recurring ?? []);
+    setCategoryDrafts(
+      Object.fromEntries(
+        data.categories.map((c) => [
+          c.id,
+          {
+            label: c.label,
+            color: c.color,
+            icon: c.icon ?? "pricetag-outline",
+            direction: c.direction ?? "expense",
+          },
+        ]),
+      ),
+    );
+    setBudgetDrafts(
+      Object.fromEntries(data.budgets.map((b) => [b.category, String(b.monthlyLimit)])),
+    );
   }, []);
+
+  const loadDashboard = useCallback(
+    async (monthKey: string) => {
+      setLoading(true);
+      setError("");
+      try {
+        const qs = monthKey ? `?month=${encodeURIComponent(monthKey)}` : "";
+        const response = await fetch(`/api/dashboard${qs}`, { cache: "no-store" });
+        if (response.status === 401) {
+          setAccount(null);
+          setLoadedMonth("");
+          setTransactions([]);
+          try {
+            window.sessionStorage.removeItem("kash-dash-snap-v1");
+          } catch {
+            // ignore
+          }
+          return false;
+        }
+        if (!response.ok) throw new Error("Không tải được giao dịch. Kiểm tra kết nối máy chủ.");
+        const data = (await response.json()) as DashboardData;
+        applyDashboardSnapshot(data);
+        if (!monthKey || monthKey === getCurrentMonthKey()) {
+          try {
+            window.sessionStorage.setItem(
+              "kash-dash-snap-v1",
+              JSON.stringify({ email: account?.email ?? "", data }),
+            );
+          } catch {
+            // ignore storage quota errors
+          }
+        }
+        return true;
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : "Có lỗi xảy ra.");
+        return false;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [applyDashboardSnapshot, account],
+  );
 
   useEffect(() => {
     let active = true;
@@ -651,6 +685,27 @@ export default function Home() {
         if (!response.ok) return;
         const data = (await response.json()) as { user: Account };
         if (!active) return;
+        try {
+          const cachedRaw = window.sessionStorage.getItem("kash-dash-snap-v1");
+          if (cachedRaw) {
+            const parsed = JSON.parse(cachedRaw) as {
+              email?: string;
+              data?: Partial<DashboardData>;
+            };
+            if (
+              parsed?.email &&
+              parsed.email.toLowerCase() === data.user.email.toLowerCase() &&
+              parsed.data?.month &&
+              parsed.data?.summary &&
+              Array.isArray(parsed.data.transactions)
+            ) {
+              applyDashboardSnapshot(parsed.data as DashboardData);
+            }
+          }
+        } catch {
+          // ignore cache parse errors
+        }
+        setLoading(true);
         setAccount(data.user);
       } catch {
         if (active) setError("Không thể khôi phục phiên đăng nhập.");
@@ -662,7 +717,7 @@ export default function Home() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [applyDashboardSnapshot]);
 
   useEffect(() => {
     if (!account) return;
@@ -810,11 +865,42 @@ export default function Home() {
       const data = (await res.json()) as LendingReportData;
       setLendingReport(data);
       setLendingSummary(data.summary);
+      if (Array.isArray(data.counterpartyHints)) {
+        setCounterpartyHints(data.counterpartyHints);
+      }
       setCounterpartySuggestions(data.counterpartySuggestions ?? []);
     } catch {
       // ignore
     } finally {
       setLoadingLending(false);
+    }
+  }, []);
+
+  const loadFullPersonLendingHistory = useCallback(async (personKey: string) => {
+    setLoadingPersonKey(personKey);
+    try {
+      const res = await fetch(
+        `/api/lending?person=${encodeURIComponent(personKey)}&limit=500`,
+        { cache: "no-store" },
+      );
+      if (!res.ok) return;
+      const data = (await res.json()) as { transactions?: LendingTransactionItem[] };
+      const fullTxs = data.transactions ?? [];
+      setLendingReport((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          people: prev.people.map((p) =>
+            p.key === personKey
+              ? { ...p, transactions: fullTxs, hasMoreTransactions: false }
+              : p,
+          ),
+        };
+      });
+    } catch {
+      // ignore
+    } finally {
+      setLoadingPersonKey("");
     }
   }, []);
 
@@ -1402,12 +1488,13 @@ export default function Home() {
       });
       const data = (await response.json()) as { user?: Account; error?: string };
       if (!response.ok || !data.user) throw new Error(data.error ?? "Không thể đăng nhập.");
+      setLoadedMonth("");
       setAccount(data.user);
       setPassword("");
       setConfirmPassword("");
+      return;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Không thể kết nối máy chủ.");
-    } finally {
       setLoading(false);
     }
   };
@@ -1418,7 +1505,13 @@ export default function Home() {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
+      try {
+        window.sessionStorage.removeItem("kash-dash-snap-v1");
+      } catch {
+        // ignore
+      }
       setAccount(null);
+      setLoadedMonth("");
       setTransactions([]);
       setCategorySummary([]);
       setSources([]);
@@ -2150,21 +2243,30 @@ export default function Home() {
         ) : null}
 
         {/* ==================== PAGE 1: OVERVIEW ==================== */}
-        {page === "overview" ? (
+        {page === "overview" ? (() => {
+          const isInitialLoading = !loadedMonth && loading;
+          return (
           <>
             <section className="mf-summary-grid">
               <article className="mf-balance-card">
                 <div className="mf-balance-top">
                   <span>SỐ DƯ {monthLabel.toUpperCase()}</span>
                   <span className="mf-period-tag">
-                    {monthlySummary.transactionCount} GD thu/chi
-                    {monthlySummary.income > 0 ? ` · Tiết kiệm ${monthlySummary.savingsRate}%` : ""}
+                    {isInitialLoading
+                      ? "Đang tải…"
+                      : loading
+                        ? `${monthlySummary.transactionCount} GD · Đang đồng bộ…`
+                        : `${monthlySummary.transactionCount} GD thu/chi${monthlySummary.income > 0 ? ` · Tiết kiệm ${monthlySummary.savingsRate}%` : ""}`}
                   </span>
                 </div>
-                <strong>{showMoney(balance, { signed: "net" })}</strong>
+                <strong>
+                  {isInitialLoading ? "Đang tải dữ liệu…" : showMoney(balance, { signed: "net" })}
+                </strong>
                 <div className="mf-balance-bottom">
                   <div className="mf-balance-meta-col">
-                    {heroDeltaPct !== null ? (
+                    {isInitialLoading ? (
+                      <span className="mf-balance-foot">Đang đồng bộ giao dịch từ máy chủ…</span>
+                    ) : heroDeltaPct !== null ? (
                       <span className={`mf-delta-pill ${heroDeltaPct <= 0 ? "good" : "warn"}`}>
                         {heroDeltaPct <= 0 ? (
                           <>
@@ -2180,9 +2282,10 @@ export default function Home() {
                     ) : (
                       <span className="mf-balance-foot">Thu nhập trừ chi tiêu</span>
                     )}
-                    {monthlySummary.transferCount > 0 ||
+                    {!isInitialLoading &&
+                    (monthlySummary.transferCount > 0 ||
                     monthlySummary.lentTotal > 0 ||
-                    monthlySummary.repaidTotal > 0 ? (
+                    monthlySummary.repaidTotal > 0) ? (
                       <p className="mf-balance-foot mf-balance-transfer-note">
                         {[
                           monthlySummary.transferCount > 0
@@ -2222,10 +2325,12 @@ export default function Home() {
                     <ArrowDownLeft size={16} />
                   </span>
                 </div>
-                <strong className="income">{showMoney(monthlySummary.income, { signed: "income" })}</strong>
+                <strong className="income">
+                  {isInitialLoading ? "Đang tải…" : showMoney(monthlySummary.income, { signed: "income" })}
+                </strong>
                 <small>Tổng thu nhập trong {monthLabel}</small>
                 <div className="mf-mini-bar">
-                  <i style={{ width: `${incomeBarPct}%`, background: "#258750" }} />
+                  <i style={{ width: `${isInitialLoading ? 0 : incomeBarPct}%`, background: "#258750" }} />
                 </div>
               </article>
 
@@ -2243,20 +2348,29 @@ export default function Home() {
                     <ArrowUpRight size={16} />
                   </span>
                 </div>
-                <strong className="expense">{showMoney(monthlySummary.expenses, { signed: "expense" })}</strong>
+                <strong className="expense">
+                  {isInitialLoading ? "Đang tải…" : showMoney(monthlySummary.expenses, { signed: "expense" })}
+                </strong>
                 <small>
-                  {recurringFixedExpense > 0
-                    ? `Chi cố định ~${showCompact(recurringFixedExpense)}/tháng`
-                    : "Tổng chi đã phân loại"}
+                  {isInitialLoading
+                    ? "Đang đồng bộ…"
+                    : recurringFixedExpense > 0
+                      ? `Chi cố định ~${showCompact(recurringFixedExpense)}/tháng`
+                      : "Tổng chi đã phân loại"}
                 </small>
                 <div className="mf-mini-bar">
-                  <i style={{ width: `${expenseBarPct}%`, background: "#d45842" }} />
+                  <i style={{ width: `${isInitialLoading ? 0 : expenseBarPct}%`, background: "#d45842" }} />
                 </div>
               </article>
             </section>
 
             {/* OVERVIEW WALLET BALANCES STRIP */}
-            {accounts.length > 0 ? (
+            {isInitialLoading ? (
+              <section className="mf-panel mf-ov-wallets-loading">
+                <span className="mf-spinner" aria-hidden="true" />
+                <span>Đang tải danh sách ví & số dư…</span>
+              </section>
+            ) : accounts.length > 0 ? (
               <section className="mf-panel mf-ov-wallets">
                 <div className="mf-panel-head">
                   <div>
@@ -2834,7 +2948,13 @@ export default function Home() {
                   Xem tất cả ({transactions.length}) <ArrowRight size={14} />
                 </button>
               </div>
-              {transactions.length === 0 ? (
+              {isInitialLoading ? (
+                <div className="mf-empty-state">
+                  <span className="mf-spinner" aria-hidden="true" />
+                  <b>Đang tải giao dịch…</b>
+                  <small>Đang đồng bộ dữ liệu thu chi từ máy chủ.</small>
+                </div>
+              ) : transactions.length === 0 ? (
                 <div className="mf-empty-state">
                   <span className="mf-empty-icon">
                     <Inbox size={26} />
@@ -2849,7 +2969,8 @@ export default function Home() {
               )}
             </section>
           </>
-        ) : null}
+          );
+        })() : null}
 
         {/* ==================== PAGE 2: TRANSACTIONS (GROUPED BY DAY + CSV EXPORT) ==================== */}
         {page === "transactions" ? (
@@ -2974,7 +3095,13 @@ export default function Home() {
               </span>
             </div>
 
-            {dailyGroups.length === 0 ? (
+            {!loadedMonth && loading ? (
+              <div className="mf-empty-state">
+                <span className="mf-spinner" aria-hidden="true" />
+                <b>Đang tải danh sách giao dịch…</b>
+                <small>Đang đồng bộ dữ liệu thu chi từ máy chủ.</small>
+              </div>
+            ) : dailyGroups.length === 0 ? (
               <div className="mf-empty-state">
                 <span className="mf-empty-icon">
                   <Inbox size={26} />
@@ -3793,7 +3920,7 @@ export default function Home() {
                                 setReconcileAccId("");
                               } else {
                                 setReconcileAccId(acc.id);
-                                setReconcileDraft(String(curBal));
+                                setReconcileDraft(curBal !== 0 ? String(curBal) : "");
                               }
                             }}
                           >
@@ -3808,7 +3935,8 @@ export default function Home() {
                                 setEditingAccBalId("");
                               } else {
                                 setEditingAccBalId(acc.id);
-                                setAccBalDraft(String(acc.initialBalance ?? 0));
+                                const initBal = acc.initialBalance ?? 0;
+                                setAccBalDraft(initBal !== 0 ? String(initBal) : "");
                               }
                             }}
                           >
@@ -4631,17 +4759,19 @@ export default function Home() {
               </div>
 
               <div className="mf-lending-toolbar">
-                <div className="mf-filter-pills">
+                <div className="mf-filter-pills" role="tablist" aria-label="Lọc trạng thái ứng hộ">
                   {(
                     [
-                      ["all", `Tất cả (${lendingReport?.people.length ?? 0})`],
                       ["open", `Còn nợ (${lendingSummary.openCount})`],
                       ["settled", `Đã trả đủ (${lendingSummary.settledCount})`],
+                      ["all", `Tất cả (${lendingReport?.people.length ?? 0})`],
                     ] as const
                   ).map(([key, label]) => (
                     <button
                       key={key}
                       type="button"
+                      role="tab"
+                      aria-selected={lendingFilter === key}
                       className={lendingFilter === key ? "active" : ""}
                       onClick={() => setLendingFilter(key)}
                     >
@@ -4649,22 +4779,98 @@ export default function Home() {
                     </button>
                   ))}
                 </div>
-                <input
-                  type="search"
-                  className="mf-lending-search"
-                  placeholder="Tìm theo tên người vay..."
-                  value={lendingSearch}
-                  onChange={(e) => setLendingSearch(e.target.value)}
-                />
+                {(() => {
+                  const foldVi = (s: string) =>
+                    s
+                      .toLowerCase()
+                      .normalize("NFD")
+                      .replace(/[\u0300-\u036f]/g, "")
+                      .replace(/đ/g, "d")
+                      .trim();
+                  const qFold = foldVi(lendingSearch);
+                  const allPeople = lendingReport?.people ?? [];
+                  const suggestions = allPeople
+                    .filter((p) => !qFold || foldVi(p.name).includes(qFold))
+                    .slice(0, 8);
+                  return (
+                    <div className="mf-lending-search-wrap">
+                      <Search size={15} className="mf-lending-search-ico" />
+                      <input
+                        type="text"
+                        className="mf-lending-search"
+                        placeholder="Tìm tên người vay..."
+                        value={lendingSearch}
+                        onFocus={() => setLendingSearchFocused(true)}
+                        onBlur={() => {
+                          window.setTimeout(() => setLendingSearchFocused(false), 140);
+                        }}
+                        onChange={(e) => {
+                          setLendingSearch(e.target.value);
+                          setLendingSearchFocused(true);
+                        }}
+                      />
+                      {lendingSearch ? (
+                        <button
+                          type="button"
+                          className="mf-lending-search-clear"
+                          aria-label="Xóa từ khóa tìm kiếm"
+                          onClick={() => setLendingSearch("")}
+                        >
+                          <X size={14} />
+                        </button>
+                      ) : null}
+                      {lendingSearchFocused && suggestions.length > 0 ? (
+                        <div className="mf-lending-suggest-menu" role="listbox">
+                          {suggestions.map((p) => (
+                            <button
+                              key={p.key}
+                              type="button"
+                              className="mf-lending-suggest-item"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setLendingSearch(p.name);
+                                setExpandedLendingKey(p.key);
+                                if (
+                                  (lendingFilter === "open" && p.status !== "open") ||
+                                  (lendingFilter === "settled" && p.status !== "settled")
+                                ) {
+                                  setLendingFilter("all");
+                                }
+                                setLendingSearchFocused(false);
+                              }}
+                            >
+                              <span className={`mf-lending-suggest-dot ${p.status}`} />
+                              <span className="mf-lending-suggest-name">{p.name}</span>
+                              <em className={`mf-lending-suggest-meta ${p.status}`}>
+                                {p.status === "open"
+                                  ? `Nợ ${showCompact(p.remaining)}`
+                                  : p.status === "settled"
+                                    ? "Đã trả đủ ✓"
+                                    : `Thu dư ${showCompact(Math.abs(p.remaining))}`}
+                              </em>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })()}
               </div>
 
               {(() => {
+                const foldVi = (s: string) =>
+                  s
+                    .toLowerCase()
+                    .normalize("NFD")
+                    .replace(/[\u0300-\u036f]/g, "")
+                    .replace(/đ/g, "d")
+                    .trim();
                 const allPeople = lendingReport?.people ?? [];
-                const q = lendingSearch.trim().toLocaleLowerCase("vi-VN");
+                const q = foldVi(lendingSearch);
                 const visiblePeople = allPeople.filter((p) => {
                   if (lendingFilter === "open" && p.status !== "open") return false;
                   if (lendingFilter === "settled" && p.status !== "settled") return false;
-                  if (q && !p.name.toLocaleLowerCase("vi-VN").includes(q)) return false;
+                  if (q && !foldVi(p.name).includes(q)) return false;
                   return true;
                 });
 
@@ -4674,8 +4880,20 @@ export default function Home() {
                       <p>
                         {allPeople.length === 0
                           ? "Chưa có giao dịch Ứng hộ hoặc Thu nợ nào. Bấm “+ Ghi ứng hộ” ở trên để bắt đầu theo dõi."
-                          : "Không có đối tượng nào khớp bộ lọc hiện tại."}
+                          : lendingFilter === "open" && !q
+                            ? "Tuyệt vời! Hiện không có ai đang nợ — mọi khoản ứng hộ đều đã thu đủ ✓"
+                            : "Không có đối tượng nào khớp bộ lọc hiện tại."}
                       </p>
+                      {lendingFilter === "open" && allPeople.length > 0 && !q ? (
+                        <button
+                          type="button"
+                          className="mf-btn-soft sm"
+                          style={{ marginTop: 8 }}
+                          onClick={() => setLendingFilter("settled")}
+                        >
+                          Xem lịch sử đã trả đủ ({lendingSummary.settledCount})
+                        </button>
+                      ) : null}
                     </div>
                   );
                 }
@@ -4904,6 +5122,18 @@ export default function Home() {
                                   </div>
                                 );
                               })}
+                              {person.hasMoreTransactions ? (
+                                <button
+                                  type="button"
+                                  className="mf-btn-soft sm mf-lending-load-more"
+                                  disabled={loadingPersonKey === person.key}
+                                  onClick={() => void loadFullPersonLendingHistory(person.key)}
+                                >
+                                  {loadingPersonKey === person.key
+                                    ? "Đang tải thêm…"
+                                    : `Xem toàn bộ ${person.count} giao dịch của ${person.name}`}
+                                </button>
+                              ) : null}
                             </div>
                           ) : null}
                         </article>
@@ -5187,6 +5417,7 @@ export default function Home() {
           prefill={txModalState.prefill}
           categories={categorySummary}
           accounts={accounts}
+          counterpartyHints={counterpartyHints}
           counterpartySuggestions={counterpartySuggestions}
           defaultMonth={activeMonth}
           defaultCategory={txModalState.defaultCategory}

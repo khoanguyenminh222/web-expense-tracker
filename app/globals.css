@@ -3046,14 +3046,21 @@ button { cursor: pointer; }
   font-size: 11px;
   font-weight: 800;
   line-height: 1;
-  padding: 4px 7px;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
   border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: #fef3e7;
-  color: #b86b14;
+  color: #b45309;
+  border: 1px solid #f2cf97;
 }
 .mf-nav-item.active .mf-nav-badge {
-  background: rgba(255, 255, 255, 0.22);
+  background: #d97706;
   color: #fff;
+  border-color: #d97706;
 }
 .mf-tag.counterparty {
   background: #eef2ff;
@@ -3073,9 +3080,65 @@ button { cursor: pointer; }
   color: #fff;
   border-color: var(--primary);
 }
-.mf-lending-hero-btns {
+.mf-quick-chips button.has-debt {
+  background: #fff8ee;
+  border-color: #f2cf97;
+  color: #7c4a0d;
+}
+.mf-quick-chips button.has-debt.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.mf-chip-debt {
+  font-style: normal;
+  font-weight: 800;
+  opacity: 0.9;
+}
+.mf-debtor-quick-fill {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: #fff8ee;
+  border: 1px solid #f2cf97;
+  font-size: 12.5px;
+  color: #7c4a0d;
+}
+.mf-lending-load-more {
+  justify-self: center;
+  margin-top: 4px;
+}
+.mf-ov-wallets-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 600;
+}
+.mf-spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  border: 2.5px solid #d5e6dc;
+  border-top-color: var(--primary);
+  display: inline-block;
+  animation: mf-spin 0.75s linear infinite;
+}
+@keyframes mf-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.mf-lending-hero-btns {
+  display: inline-flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
 }
 .mf-hero-btn.ghost {
@@ -3091,19 +3154,161 @@ button { cursor: pointer; }
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 14px;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.mf-filter-pills {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  border-radius: 12px;
+  background: #f2f5f2;
+  border: 1px solid var(--border);
+}
+.mf-filter-pills button {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+.mf-filter-pills button:hover {
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.7);
+}
+.mf-filter-pills button.active {
+  background: var(--primary);
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(31, 122, 74, 0.22);
+}
+.mf-lending-search-wrap {
+  position: relative;
+  flex: 0 1 280px;
+  min-width: 220px;
+}
+.mf-lending-search-ico {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
 }
 .mf-lending-search {
-  min-width: 210px;
-  flex: 0 1 260px;
-  height: 36px;
+  width: 100%;
+  height: 40px;
   border: 1px solid var(--border);
-  border-radius: 10px;
-  padding: 0 12px;
+  border-radius: 11px;
+  padding: 0 32px 0 34px;
   font-size: 13px;
   color: var(--ink);
+  background: #fbfdfb;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+.mf-lending-search:focus {
+  outline: none;
   background: #fff;
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(37, 135, 80, 0.12);
+}
+.mf-lending-search-clear {
+  position: absolute;
+  right: 7px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 0;
+  background: #eef2ee;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.mf-lending-search-clear:hover {
+  background: #e1e8e2;
+  color: var(--ink);
+}
+.mf-lending-suggest-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  padding: 5px;
+  box-shadow: 0 12px 28px rgba(17, 36, 25, 0.12);
+  display: grid;
+  gap: 2px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.mf-lending-suggest-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.12s ease;
+}
+.mf-lending-suggest-item:hover {
+  background: #f3f7f4;
+}
+.mf-lending-suggest-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+.mf-lending-suggest-dot.open {
+  background: #d97706;
+}
+.mf-lending-suggest-dot.settled {
+  background: #258750;
+}
+.mf-lending-suggest-dot.overpaid {
+  background: #2563eb;
+}
+.mf-lending-suggest-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mf-lending-suggest-meta {
+  font-style: normal;
+  font-size: 11.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.mf-lending-suggest-meta.open {
+  color: #b45309;
+}
+.mf-lending-suggest-meta.settled {
+  color: #1f7a4a;
+}
+.mf-lending-suggest-meta.overpaid {
+  color: #2563eb;
 }
 .mf-lending-list {
   display: grid;
@@ -3283,9 +3488,17 @@ button { cursor: pointer; }
   white-space: nowrap;
 }
 @media (max-width: 640px) {
-  .mf-lending-search {
+  .mf-lending-search-wrap {
     width: 100%;
     flex: 1 1 100%;
+  }
+  .mf-filter-pills {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .mf-filter-pills button {
+    flex: 1;
+    padding: 0 8px;
   }
   .mf-lending-tx-row {
     flex-wrap: wrap;

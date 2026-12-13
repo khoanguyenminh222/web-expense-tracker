@@ -274,7 +274,7 @@ export async function GET(request: NextRequest) {
         .find({ userId: user.id })
         .sort({ dayOfMonth: 1, title: 1 })
         .toArray(),
-      buildLendingReport(db, user.id),
+      buildLendingReport(db, user.id, { includeTransactions: false }),
     ]);
 
     const flowBySourceKey = new Map(
@@ -452,6 +452,7 @@ export async function GET(request: NextRequest) {
       budgets: budgets.map((budget) => ({ category: budget.category, monthlyLimit: budget.monthlyLimit })),
       rulesCount,
       lendingSummary: lendingReport.summary,
+      counterpartyHints: lendingReport.counterpartyHints,
       counterpartySuggestions: lendingReport.counterpartySuggestions,
       recurring: recurringDocs.map((doc) => ({
         id: doc._id.toHexString(),

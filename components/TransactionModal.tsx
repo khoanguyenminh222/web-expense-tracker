@@ -9,6 +9,34 @@ import type { AccountType } from "@/lib/sources";
 
 export type TransferKind = "internal" | "lend" | "repay";
 
+export type CounterpartyHintOption = {
+  name: string;
+  remaining: number;
+  status: "open" | "settled" | "overpaid";
+  lastActivityAt?: string;
+};
+
+function foldVietnamese(input: string): string {
+  return input
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .trim();
+}
+
+function formatShortVnd(amount: number): string {
+  const abs = Math.abs(amount);
+  if (abs >= 1_000_000) {
+    const val = (abs / 1_000_000).toFixed(abs % 1_000_000 === 0 ? 0 : 1).replace(".", ",");
+    return `${val}tr`;
+  }
+  if (abs >= 1_000) {
+    return `${Math.round(abs / 1_000)}k`;
+  }
+  return `${abs}đ`;
+}
+
 export type TransactionPrefill = {
   amount?: number;
   source?: string;
@@ -171,6 +199,7 @@ export function TransactionModal({
   prefill,
   categories,
   accounts,
+  counterpartyHints = [],
   counterpartySuggestions = [],
   defaultMonth,
   defaultCategory,
@@ -185,6 +214,7 @@ export function TransactionModal({
   prefill?: TransactionPrefill | null;
   categories: CategoryOption[];
   accounts: UserAccountOption[];
+  counterpartyHints?: CounterpartyHintOption[];
   counterpartySuggestions?: string[];
   defaultMonth: string;
   defaultCategory?: string;
@@ -234,9 +264,9 @@ export function TransactionModal({
   });
   const [category, setCategory] = useState(
     editing?.category ||
-      prefill?.category ||
-      defaultCategory ||
-      ((prefill?.direction ?? defaultDirection) === "income" ? "salary" : "food"),
+    prefill?.category ||
+    defaultCategory ||
+    ((prefill?.direction ?? defaultDirection) === "income" ? "salary" : "food"),
   );
   const [dateTime, setDateTime] = useState(() =>
     initialDateTimeValue(editing?.occurredAt, defaultMonth),
@@ -258,6 +288,57 @@ export function TransactionModal({
     );
     return filtered.length > 0 ? filtered : categories;
   }, [categories, direction]);
+
+  const normalizedHints = useMemo<CounterpartyHintOption[]>(() => {
+    if (counterpartyHints.length > 0) return counterpartyHints;
+    return counterpartySuggestions.map((name) => ({
+      name,
+      remaining: 0,
+      status: "settled" as const,
+    }));
+  }, [counterpartyHints, counterpartySuggestions]);
+
+  const smartCounterpartyChips = useMemo<CounterpartyHintOption[]>(() => {
+    const q = foldVietnamese(counterpartyName);
+    if (q) {
+      return normalizedHints
+        .filter((h) => foldVietnamese(h.name).includes(q))
+        .slice(0, 8);
+    }
+    const sorted = [...normalizedHints];
+    if (transferKind === "repay") {
+      sorted.sort((a, b) => {
+        const aOpen = a.remaining > 0 ? 0 : 1;
+        const bOpen = b.remaining > 0 ? 0 : 1;
+        if (aOpen !== bOpen) return aOpen - bOpen;
+        if (a.remaining !== b.remaining) return b.remaining - a.remaining;
+        return (b.lastActivityAt ?? "").localeCompare(a.lastActivityAt ?? "");
+      });
+    } else {
+      sorted.sort((a, b) => (b.lastActivityAt ?? "").localeCompare(a.lastActivityAt ?? ""));
+    }
+    return sorted.slice(0, 6);
+  }, [normalizedHints, counterpartyName, transferKind]);
+
+  const matchedOpenDebtor = useMemo(() => {
+    const q = foldVietnamese(counterpartyName);
+    if (!q) return null;
+    return (
+      normalizedHints.find((h) => h.remaining > 0 && foldVietnamese(h.name) === q) ?? null
+    );
+  }, [normalizedHints, counterpartyName]);
+
+  const handleSelectCounterpartyHint = (hint: CounterpartyHintOption) => {
+    setCounterpartyName(hint.name);
+    if (transferKind === "repay" && hint.remaining > 0) {
+      if (!amount.trim()) {
+        setAmount(String(hint.remaining));
+      }
+      if (!message.trim()) {
+        setMessage(`Thu hoàn từ ${hint.name}`);
+      }
+    }
+  };
 
   const handleDirectionChange = (nextDir: "income" | "expense" | "transfer") => {
     setDirection(nextDir);
@@ -426,7 +507,7 @@ export function TransactionModal({
               className={direction === "transfer" ? "active transfer" : ""}
               onClick={() => handleDirectionChange("transfer")}
             >
-              Nội bộ / Ứng hộ
+              Nội bộ
             </button>
           </div>
 
@@ -552,23 +633,55 @@ export function TransactionModal({
                 <input
                   type="text"
                   maxLength={80}
-                  placeholder="VD: Minh, Team ăn trưa, Bố mẹ..."
+                  placeholder={
+                    transferKind === "repay"
+                      ? "Chọn người đang nợ bên dưới hoặc nhập tên..."
+                      : "VD: Minh, Team ăn trưa, Bố mẹ..."
+                  }
                   value={counterpartyName}
                   onChange={(e) => setCounterpartyName(e.target.value)}
                 />
               </label>
-              {counterpartySuggestions.length > 0 ? (
+              {matchedOpenDebtor &&
+                transferKind === "repay" &&
+                Number(amount) !== matchedOpenDebtor.remaining ? (
+                <div className="mf-debtor-quick-fill">
+                  <span>
+                    <b>{matchedOpenDebtor.name}</b> đang nợ{" "}
+                    <b>{matchedOpenDebtor.remaining.toLocaleString("vi-VN")} ₫</b>
+                  </span>
+                  <button
+                    type="button"
+                    className="mf-btn-soft sm"
+                    onClick={() => setAmount(String(matchedOpenDebtor.remaining))}
+                  >
+                    Điền đủ
+                  </button>
+                </div>
+              ) : null}
+              {smartCounterpartyChips.length > 0 ? (
                 <div className="mf-quick-chips">
-                  {counterpartySuggestions.slice(0, 8).map((name) => (
-                    <button
-                      key={name}
-                      type="button"
-                      className={counterpartyName.trim().toLowerCase() === name.toLowerCase() ? "active" : ""}
-                      onClick={() => setCounterpartyName(name)}
-                    >
-                      {name}
-                    </button>
-                  ))}
+                  {smartCounterpartyChips.map((hint) => {
+                    const isSelected =
+                      foldVietnamese(counterpartyName) === foldVietnamese(hint.name);
+                    const hasDebt = hint.remaining > 0;
+                    return (
+                      <button
+                        key={hint.name}
+                        type="button"
+                        className={`${isSelected ? "active" : ""} ${hasDebt ? "has-debt" : ""}`}
+                        onClick={() => handleSelectCounterpartyHint(hint)}
+                      >
+                        {hint.name}
+                        {hasDebt ? (
+                          <em className="mf-chip-debt">
+                            {" "}
+                            · nợ {formatShortVnd(hint.remaining)}
+                          </em>
+                        ) : null}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
             </div>

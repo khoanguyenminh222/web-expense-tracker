@@ -3,7 +3,7 @@ import "server-only";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { Collection, CreateIndexesOptions, Db, IndexSpecification, MongoClient } from "mongodb";
 
-const APP_INDEXES_VERSION = 2;
+const APP_INDEXES_VERSION = 3;
 
 const globalMongo = globalThis as typeof globalThis & {
   mongoClientPromise?: Promise<MongoClient>;
@@ -98,6 +98,11 @@ async function ensureAppIndexes(db: Db) {
         txCol,
         { userId: 1, direction: 1, occurredAt: -1 },
         { name: "tx_user_direction_occurredAt_desc" },
+      ),
+      ensureIndexSafe(
+        txCol,
+        { userId: 1, direction: 1, transferKind: 1, occurredAt: -1 },
+        { name: "tx_user_dir_kind_occurredAt_desc" },
       ),
       ensureIndexSafe(txCol, { userId: 1, transferPairId: 1 }, { name: "tx_user_transferPairId" }),
       ensureIndexSafe(

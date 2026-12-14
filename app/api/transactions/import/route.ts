@@ -42,10 +42,12 @@ export async function POST(request: NextRequest) {
   const toSource = typeof transaction.toSource === "string" ? transaction.toSource.trim().slice(0, 80) : "";
   const amount = transaction.amount;
   const rawDirection = String(transaction.direction);
-  const transferKind: "internal" | "lend" | "repay" | undefined =
+  const transferKind: "internal" | "lend" | "repay" | "borrow" | "payback" | undefined =
     rawDirection === "transfer" &&
     (transaction.transferKind === "lend" ||
       transaction.transferKind === "repay" ||
+      transaction.transferKind === "borrow" ||
+      transaction.transferKind === "payback" ||
       transaction.transferKind === "internal")
       ? transaction.transferKind
       : undefined;
@@ -216,9 +218,9 @@ export async function POST(request: NextRequest) {
     }
 
     if (direction === "transfer" && !transferSide) {
-      if (transferKind === "lend") {
+      if (transferKind === "lend" || transferKind === "payback") {
         transferSide = "out";
-      } else if (transferKind === "repay") {
+      } else if (transferKind === "repay" || transferKind === "borrow") {
         transferSide = "in";
       } else {
         transferSide =
@@ -234,7 +236,17 @@ export async function POST(request: NextRequest) {
         ? "Ứng hộ / Cho vay"
         : transferKind === "repay"
           ? "Hoàn tiền / Thu nợ"
-          : "");
+          : transferKind === "borrow"
+            ? "Đi vay / Mượn tiền"
+            : transferKind === "payback"
+              ? "Trả nợ đã vay"
+              : "");
+
+    const isDebtTransfer =
+      transferKind === "lend" ||
+      transferKind === "repay" ||
+      transferKind === "borrow" ||
+      transferKind === "payback";
 
     const result = await collection.updateOne(
       { userId: user.id, sourceEventId },
@@ -254,9 +266,7 @@ export async function POST(request: NextRequest) {
           ...(matchedTransferId ? { transferPairId: matchedTransferId } : {}),
           ...(transferSide ? { transferSide } : {}),
           ...(direction === "transfer" && transferKind ? { transferKind } : {}),
-          ...(direction === "transfer" &&
-          (transferKind === "lend" || transferKind === "repay") &&
-          counterpartyName
+          ...(direction === "transfer" && isDebtTransfer && counterpartyName
             ? { counterpartyName }
             : {}),
           createdAt: new Date(),

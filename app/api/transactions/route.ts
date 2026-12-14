@@ -123,7 +123,11 @@ export async function POST(request: NextRequest) {
         ? body.direction
         : null;
     const transferKind =
-      body.transferKind === "lend" || body.transferKind === "repay" || body.transferKind === "internal"
+      body.transferKind === "lend" ||
+      body.transferKind === "repay" ||
+      body.transferKind === "borrow" ||
+      body.transferKind === "payback" ||
+      body.transferKind === "internal"
         ? body.transferKind
         : undefined;
     const counterpartyName = sanitizeCounterpartyName(body.counterpartyName);
@@ -187,6 +191,8 @@ export async function POST(request: NextRequest) {
       direction === "transfer" &&
       transferKind !== "lend" &&
       transferKind !== "repay" &&
+      transferKind !== "borrow" &&
+      transferKind !== "payback" &&
       toSource &&
       toSource.toLowerCase() !== source.toLowerCase()
     ) {
@@ -242,14 +248,20 @@ export async function POST(request: NextRequest) {
 
     const singleTransferSide =
       direction === "transfer"
-        ? transferKind === "lend"
+        ? transferKind === "lend" || transferKind === "payback"
           ? "out"
-          : transferKind === "repay"
+          : transferKind === "repay" || transferKind === "borrow"
             ? "in"
             : body.transferSide === "in" || body.transferSide === "out"
               ? body.transferSide
               : inferTransferSideFromText(message) ?? "out"
         : undefined;
+
+    const isDebtTransfer =
+      transferKind === "lend" ||
+      transferKind === "repay" ||
+      transferKind === "borrow" ||
+      transferKind === "payback";
 
     const doc = {
       sourceEventId,
@@ -259,7 +271,7 @@ export async function POST(request: NextRequest) {
       direction,
       ...(singleTransferSide ? { transferSide: singleTransferSide } : {}),
       ...(direction === "transfer" && transferKind ? { transferKind } : {}),
-      ...(direction === "transfer" && (transferKind === "lend" || transferKind === "repay") && counterpartyName
+      ...(direction === "transfer" && isDebtTransfer && counterpartyName
         ? { counterpartyName }
         : {}),
       category,
@@ -431,11 +443,19 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (body.transferKind !== undefined) {
-      if (body.transferKind === "internal" || body.transferKind === "lend" || body.transferKind === "repay") {
+      if (
+        body.transferKind === "internal" ||
+        body.transferKind === "lend" ||
+        body.transferKind === "repay" ||
+        body.transferKind === "borrow" ||
+        body.transferKind === "payback"
+      ) {
         updates.transferKind = body.transferKind;
-        if (body.transferKind === "lend") updates.transferSide = "out";
-        else if (body.transferKind === "repay") updates.transferSide = "in";
-        else if (body.transferKind === "internal") {
+        if (body.transferKind === "lend" || body.transferKind === "payback") {
+          updates.transferSide = "out";
+        } else if (body.transferKind === "repay" || body.transferKind === "borrow") {
+          updates.transferSide = "in";
+        } else if (body.transferKind === "internal") {
           delete updates.counterpartyName;
           unsetFields.counterpartyName = "";
         }

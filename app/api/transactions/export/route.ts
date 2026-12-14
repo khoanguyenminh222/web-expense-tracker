@@ -66,6 +66,8 @@ export async function GET(request: NextRequest) {
       if (dir === "transfer") {
         if (transferKind === "lend") return "Ứng hộ / Cho vay";
         if (transferKind === "repay") return "Hoàn tiền / Thu nợ";
+        if (transferKind === "borrow") return "Đi vay / Mượn tiền";
+        if (transferKind === "payback") return "Trả nợ đã vay";
         return "Chuyển nội bộ";
       }
       return "Tiền ra";

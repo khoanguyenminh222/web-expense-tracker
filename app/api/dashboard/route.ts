@@ -318,11 +318,13 @@ export async function GET(request: NextRequest) {
     const budgets = Array.from(budgetMap.values()).filter((b) => b.monthlyLimit > 0);
 
     // Deduplicate paired 2-wallet transfer legs so 1 transfer between two wallets
-    // isn't counted twice in transferCount / transferTotal, and separate lend/repay totals.
+    // isn't counted twice in transferCount / transferTotal, and separate lend/repay/borrow/payback totals.
     let transferTotal = 0;
     let transferCount = 0;
     let lentTotal = 0;
     let repaidTotal = 0;
+    let borrowedTotal = 0;
+    let paidBackTotal = 0;
     const seenTransferIds = new Set<string>();
     for (const row of monthRows) {
       if (row.direction !== "transfer") continue;
@@ -333,6 +335,14 @@ export async function GET(request: NextRequest) {
       }
       if (row.transferKind === "repay") {
         repaidTotal += amt;
+        continue;
+      }
+      if (row.transferKind === "borrow") {
+        borrowedTotal += amt;
+        continue;
+      }
+      if (row.transferKind === "payback") {
+        paidBackTotal += amt;
         continue;
       }
       const evId = typeof row.sourceEventId === "string" ? row.sourceEventId : "";
@@ -395,6 +405,8 @@ export async function GET(request: NextRequest) {
         transferCount,
         lentTotal,
         repaidTotal,
+        borrowedTotal,
+        paidBackTotal,
       },
       prevSummary: {
         month: shiftMonth(month, -1),
@@ -452,7 +464,9 @@ export async function GET(request: NextRequest) {
       budgets: budgets.map((budget) => ({ category: budget.category, monthlyLimit: budget.monthlyLimit })),
       rulesCount,
       lendingSummary: lendingReport.summary,
+      borrowingSummary: lendingReport.borrowingSummary,
       counterpartyHints: lendingReport.counterpartyHints,
+      borrowingHints: lendingReport.borrowingHints,
       counterpartySuggestions: lendingReport.counterpartySuggestions,
       recurring: recurringDocs.map((doc) => ({
         id: doc._id.toHexString(),

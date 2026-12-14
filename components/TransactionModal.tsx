@@ -7,7 +7,11 @@ import { CategoryIcon } from "@/components/CategoryIcon";
 import { getSoftBgForColor, type CategoryDirection } from "@/lib/finance";
 import type { AccountType } from "@/lib/sources";
 
-export type TransferKind = "internal" | "lend" | "repay";
+export type TransferKind = "internal" | "lend" | "repay" | "borrow" | "payback";
+
+export function isDebtTransferKind(kind?: string): kind is "lend" | "repay" | "borrow" | "payback" {
+  return kind === "lend" || kind === "repay" || kind === "borrow" || kind === "payback";
+}
 
 export type CounterpartyHintOption = {
   name: string;
@@ -16,6 +20,10 @@ export type CounterpartyHintOption = {
   lastActivityAt?: string;
 };
 
+function normalizeCounterpartyKey(input: string): string {
+  return input.replace(/\s+/g, " ").trim().normalize("NFC").toLowerCase();
+}
+
 function foldVietnamese(input: string): string {
   return input
     .toLowerCase()
@@ -23,6 +31,19 @@ function foldVietnamese(input: string): string {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/g, "d")
     .trim();
+}
+
+function hasVietnameseDiacritics(input: string): boolean {
+  return /[\u0300-\u036f]/.test(input.normalize("NFD")) || /[đĐ]/.test(input);
+}
+
+function matchesCounterpartySearch(name: string, query: string): boolean {
+  const cleanQ = normalizeCounterpartyKey(query);
+  if (!cleanQ) return true;
+  if (hasVietnameseDiacritics(cleanQ)) {
+    return normalizeCounterpartyKey(name).includes(cleanQ);
+  }
+  return foldVietnamese(name).includes(foldVietnamese(cleanQ));
 }
 
 function formatShortVnd(amount: number): string {
@@ -200,6 +221,7 @@ export function TransactionModal({
   categories,
   accounts,
   counterpartyHints = [],
+  borrowingHints = [],
   counterpartySuggestions = [],
   defaultMonth,
   defaultCategory,
@@ -215,6 +237,7 @@ export function TransactionModal({
   categories: CategoryOption[];
   accounts: UserAccountOption[];
   counterpartyHints?: CounterpartyHintOption[];
+  borrowingHints?: CounterpartyHintOption[];
   counterpartySuggestions?: string[];
   defaultMonth: string;
   defaultCategory?: string;
@@ -289,24 +312,51 @@ export function TransactionModal({
     return filtered.length > 0 ? filtered : categories;
   }, [categories, direction]);
 
+  const isBorrowSide = transferKind === "borrow" || transferKind === "payback";
+  const isDebtTransfer =
+    transferKind === "lend" ||
+    transferKind === "repay" ||
+    transferKind === "borrow" ||
+    transferKind === "payback";
+
   const normalizedHints = useMemo<CounterpartyHintOption[]>(() => {
-    if (counterpartyHints.length > 0) return counterpartyHints;
-    return counterpartySuggestions.map((name) => ({
-      name,
-      remaining: 0,
-      status: "settled" as const,
-    }));
-  }, [counterpartyHints, counterpartySuggestions]);
+    const primary = isBorrowSide ? borrowingHints : counterpartyHints;
+    const secondary = isBorrowSide ? counterpartyHints : borrowingHints;
+    const seen = new Set<string>();
+    const merged: CounterpartyHintOption[] = [];
+    for (const h of primary) {
+      const k = normalizeCounterpartyKey(h.name);
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        merged.push(h);
+      }
+    }
+    for (const h of secondary) {
+      const k = normalizeCounterpartyKey(h.name);
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        merged.push({ name: h.name, remaining: 0, status: "settled", lastActivityAt: h.lastActivityAt });
+      }
+    }
+    for (const name of counterpartySuggestions) {
+      const k = normalizeCounterpartyKey(name);
+      if (k && !seen.has(k)) {
+        seen.add(k);
+        merged.push({ name, remaining: 0, status: "settled" });
+      }
+    }
+    return merged;
+  }, [isBorrowSide, borrowingHints, counterpartyHints, counterpartySuggestions]);
 
   const smartCounterpartyChips = useMemo<CounterpartyHintOption[]>(() => {
-    const q = foldVietnamese(counterpartyName);
+    const q = normalizeCounterpartyKey(counterpartyName);
     if (q) {
       return normalizedHints
-        .filter((h) => foldVietnamese(h.name).includes(q))
+        .filter((h) => matchesCounterpartySearch(h.name, counterpartyName))
         .slice(0, 8);
     }
     const sorted = [...normalizedHints];
-    if (transferKind === "repay") {
+    if (transferKind === "repay" || transferKind === "payback") {
       sorted.sort((a, b) => {
         const aOpen = a.remaining > 0 ? 0 : 1;
         const bOpen = b.remaining > 0 ? 0 : 1;
@@ -320,22 +370,58 @@ export function TransactionModal({
     return sorted.slice(0, 6);
   }, [normalizedHints, counterpartyName, transferKind]);
 
-  const matchedOpenDebtor = useMemo(() => {
-    const q = foldVietnamese(counterpartyName);
+  const matchedSideHint = useMemo(() => {
+    const q = normalizeCounterpartyKey(counterpartyName);
     if (!q) return null;
-    return (
-      normalizedHints.find((h) => h.remaining > 0 && foldVietnamese(h.name) === q) ?? null
-    );
-  }, [normalizedHints, counterpartyName]);
+    const activeSide = isBorrowSide ? borrowingHints : counterpartyHints;
+    return activeSide.find((h) => normalizeCounterpartyKey(h.name) === q) ?? null;
+  }, [isBorrowSide, borrowingHints, counterpartyHints, counterpartyName]);
+
+  const matchedOpenDebtor = useMemo(() => {
+    if (!matchedSideHint || matchedSideHint.remaining <= 0) return null;
+    return matchedSideHint;
+  }, [matchedSideHint]);
+
+  const effectiveRemaining = useMemo(() => {
+    if (!matchedSideHint) return null;
+    let base = Math.max(0, matchedSideHint.remaining);
+    if (
+      editing &&
+      editing.direction === "transfer" &&
+      editing.transferKind === transferKind &&
+      normalizeCounterpartyKey(editing.counterpartyName ?? "") ===
+        normalizeCounterpartyKey(counterpartyName)
+    ) {
+      base += editing.amount;
+    }
+    return base;
+  }, [matchedSideHint, editing, transferKind, counterpartyName]);
+
+  const overpaymentInfo = useMemo(() => {
+    if (direction !== "transfer" || (transferKind !== "repay" && transferKind !== "payback")) {
+      return null;
+    }
+    if (!matchedSideHint || effectiveRemaining === null) return null;
+    const numericAmount = Math.round(Number(amount));
+    if (!Number.isSafeInteger(numericAmount) || numericAmount <= effectiveRemaining) return null;
+    return {
+      name: matchedSideHint.name,
+      remaining: effectiveRemaining,
+      excess: numericAmount - effectiveRemaining,
+      entered: numericAmount,
+    };
+  }, [direction, transferKind, matchedSideHint, effectiveRemaining, amount]);
 
   const handleSelectCounterpartyHint = (hint: CounterpartyHintOption) => {
     setCounterpartyName(hint.name);
-    if (transferKind === "repay" && hint.remaining > 0) {
+    if ((transferKind === "repay" || transferKind === "payback") && hint.remaining > 0) {
       if (!amount.trim()) {
         setAmount(String(hint.remaining));
       }
       if (!message.trim()) {
-        setMessage(`Thu hoàn từ ${hint.name}`);
+        setMessage(
+          transferKind === "payback" ? `Trả nợ cho ${hint.name}` : `Thu hoàn từ ${hint.name}`,
+        );
       }
     }
   };
@@ -390,6 +476,21 @@ export function TransactionModal({
       return;
     }
 
+    if (overpaymentInfo) {
+      const isPayback = transferKind === "payback";
+      const confirmMsg =
+        overpaymentInfo.remaining > 0
+          ? isPayback
+            ? `Số tiền trả nợ (${overpaymentInfo.entered.toLocaleString("vi-VN")} ₫) vượt số nợ bạn đang thiếu ${overpaymentInfo.name} (${overpaymentInfo.remaining.toLocaleString("vi-VN")} ₫, dư ${overpaymentInfo.excess.toLocaleString("vi-VN")} ₫).\n\nBạn vẫn muốn lưu khoản trả dư này?`
+            : `Số tiền thu hoàn (${overpaymentInfo.entered.toLocaleString("vi-VN")} ₫) vượt số nợ còn lại của ${overpaymentInfo.name} (${overpaymentInfo.remaining.toLocaleString("vi-VN")} ₫, dư ${overpaymentInfo.excess.toLocaleString("vi-VN")} ₫).\n\nBạn vẫn muốn lưu khoản thu dư này?`
+          : isPayback
+            ? `Khoản vay với ${overpaymentInfo.name} hiện đã trả xong (còn 0 ₫). Bạn vẫn muốn lưu khoản trả dư ${overpaymentInfo.entered.toLocaleString("vi-VN")} ₫?`
+            : `${overpaymentInfo.name} hiện đã trả đủ (còn 0 ₫). Bạn vẫn muốn lưu khoản thu dư ${overpaymentInfo.entered.toLocaleString("vi-VN")} ₫?`;
+      if (!window.confirm(confirmMsg)) {
+        return;
+      }
+    }
+
     setSaving(true);
     setError("");
     try {
@@ -404,7 +505,7 @@ export function TransactionModal({
         direction,
         transferKind: direction === "transfer" ? transferKind : undefined,
         counterpartyName:
-          direction === "transfer" && (transferKind === "lend" || transferKind === "repay")
+          direction === "transfer" && isDebtTransfer
             ? counterpartyName.trim()
             : undefined,
         category: category || "other",
@@ -533,7 +634,23 @@ export function TransactionModal({
                   className={transferKind === "repay" ? "active income" : ""}
                   onClick={() => setTransferKind("repay")}
                 >
-                  Hoàn tiền / Thu nợ
+                  Thu nợ / Hoàn
+                </button>
+              </div>
+              <div className="mf-type-switch two">
+                <button
+                  type="button"
+                  className={transferKind === "borrow" ? "active borrow" : ""}
+                  onClick={() => setTransferKind("borrow")}
+                >
+                  Đi vay / Mượn tiền
+                </button>
+                <button
+                  type="button"
+                  className={transferKind === "payback" ? "active payback" : ""}
+                  onClick={() => setTransferKind("payback")}
+                >
+                  Trả nợ đã vay
                 </button>
               </div>
               <p className="mf-transfer-hint">
@@ -541,9 +658,13 @@ export function TransactionModal({
                   ? "Trừ số dư ví đã chi hộ/cho vay nhưng không làm đội tổng Chi tiêu tháng."
                   : transferKind === "repay"
                     ? "Cộng lại số dư ví nhận hoàn tiền nhưng không làm đội tổng Thu nhập tháng."
-                    : editing
-                      ? "Chuyển nội bộ không tính vào tổng Thu nhập hay Chi tiêu tháng."
-                      : "Chọn ví gửi và ví nhận — hệ thống tự trừ ví gửi, cộng ví nhận và không tính trùng vào Thu/Chi tháng."}
+                    : transferKind === "borrow"
+                      ? "Cộng tiền vay vào ví nhưng không tính vào Thu nhập tháng, đồng thời theo dõi số nợ cần trả."
+                      : transferKind === "payback"
+                        ? "Trừ số dư ví trả nợ nhưng không tính vào Chi tiêu tháng, đồng thời trừ vào khoản nợ bạn đang thiếu."
+                        : editing
+                          ? "Chuyển nội bộ không tính vào tổng Thu nhập hay Chi tiêu tháng."
+                          : "Chọn ví gửi và ví nhận — hệ thống tự trừ ví gửi, cộng ví nhận và không tính trùng vào Thu/Chi tháng."}
               </p>
             </div>
           ) : null}
@@ -607,9 +728,13 @@ export function TransactionModal({
                   ? "Từ ví ứng hộ / cho vay"
                   : transferKind === "repay"
                     ? "Vào ví nhận hoàn tiền / thu nợ"
-                    : !editing
-                      ? "Từ tài khoản / ví (gửi tiền)"
-                      : undefined
+                    : transferKind === "borrow"
+                      ? "Vào ví nhận tiền vay"
+                      : transferKind === "payback"
+                        ? "Từ ví dùng để trả nợ"
+                        : !editing
+                          ? "Từ tài khoản / ví (gửi tiền)"
+                          : undefined
                 : undefined
             }
           />
@@ -624,31 +749,48 @@ export function TransactionModal({
             />
           ) : null}
 
-          {direction === "transfer" && (transferKind === "lend" || transferKind === "repay") ? (
+          {direction === "transfer" && isDebtTransfer ? (
             <div className="mf-counterparty-field">
               <label>
                 {transferKind === "lend"
                   ? "Người vay / Đối tượng ứng hộ"
-                  : "Người trả / Đối tượng thu hoàn"}
+                  : transferKind === "repay"
+                    ? "Người trả / Đối tượng thu hoàn"
+                    : transferKind === "borrow"
+                      ? "Người cho vay / Nguồn vay"
+                      : "Trả nợ cho ai"}
                 <input
                   type="text"
                   maxLength={80}
                   placeholder={
                     transferKind === "repay"
                       ? "Chọn người đang nợ bên dưới hoặc nhập tên..."
-                      : "VD: Minh, Team ăn trưa, Bố mẹ..."
+                      : transferKind === "payback"
+                        ? "Chọn người bạn đang nợ bên dưới hoặc nhập tên..."
+                        : transferKind === "borrow"
+                          ? "VD: Anh Tuấn, Bố mẹ, Ngân hàng..."
+                          : "VD: Minh, Team ăn trưa, Bố mẹ..."
                   }
                   value={counterpartyName}
                   onChange={(e) => setCounterpartyName(e.target.value)}
                 />
               </label>
               {matchedOpenDebtor &&
-                transferKind === "repay" &&
+                (transferKind === "repay" || transferKind === "payback") &&
                 Number(amount) !== matchedOpenDebtor.remaining ? (
                 <div className="mf-debtor-quick-fill">
                   <span>
-                    <b>{matchedOpenDebtor.name}</b> đang nợ{" "}
-                    <b>{matchedOpenDebtor.remaining.toLocaleString("vi-VN")} ₫</b>
+                    {transferKind === "payback" ? (
+                      <>
+                        Bạn đang nợ <b>{matchedOpenDebtor.name}</b>{" "}
+                        <b>{matchedOpenDebtor.remaining.toLocaleString("vi-VN")} ₫</b>
+                      </>
+                    ) : (
+                      <>
+                        <b>{matchedOpenDebtor.name}</b> đang nợ{" "}
+                        <b>{matchedOpenDebtor.remaining.toLocaleString("vi-VN")} ₫</b>
+                      </>
+                    )}
                   </span>
                   <button
                     type="button"
@@ -659,11 +801,40 @@ export function TransactionModal({
                   </button>
                 </div>
               ) : null}
+              {overpaymentInfo ? (
+                <div className="mf-overpay-warn" role="status">
+                  <span>
+                    {overpaymentInfo.remaining > 0 ? (
+                      <>
+                        Vượt nợ còn lại của <b>{overpaymentInfo.name}</b> (còn{" "}
+                        <b>{overpaymentInfo.remaining.toLocaleString("vi-VN")} ₫</b>, dư{" "}
+                        <b>{overpaymentInfo.excess.toLocaleString("vi-VN")} ₫</b>). Hệ thống sẽ hỏi xác
+                        nhận trước khi lưu.
+                      </>
+                    ) : (
+                      <>
+                        <b>{overpaymentInfo.name}</b> hiện đã trả xong (còn <b>0 ₫</b>). Lưu tiếp sẽ ghi
+                        nhận khoản {transferKind === "payback" ? "trả dư" : "thu dư"}.
+                      </>
+                    )}
+                  </span>
+                  {overpaymentInfo.remaining > 0 ? (
+                    <button
+                      type="button"
+                      className="mf-btn-soft sm"
+                      onClick={() => setAmount(String(overpaymentInfo.remaining))}
+                    >
+                      Đặt đúng {formatShortVnd(overpaymentInfo.remaining)}
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
               {smartCounterpartyChips.length > 0 ? (
                 <div className="mf-quick-chips">
                   {smartCounterpartyChips.map((hint) => {
                     const isSelected =
-                      foldVietnamese(counterpartyName) === foldVietnamese(hint.name);
+                      normalizeCounterpartyKey(counterpartyName) ===
+                      normalizeCounterpartyKey(hint.name);
                     const hasDebt = hint.remaining > 0;
                     return (
                       <button
@@ -676,7 +847,7 @@ export function TransactionModal({
                         {hasDebt ? (
                           <em className="mf-chip-debt">
                             {" "}
-                            · nợ {formatShortVnd(hint.remaining)}
+                            · {isBorrowSide ? "cần trả" : "nợ"} {formatShortVnd(hint.remaining)}
                           </em>
                         ) : null}
                       </button>

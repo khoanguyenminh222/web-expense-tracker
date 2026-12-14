@@ -1,12 +1,14 @@
 import type { Db, ObjectId } from "mongodb";
 
 export type LendingStatus = "open" | "settled" | "overpaid";
+export type DebtTransferKind = "lend" | "repay" | "borrow" | "payback";
+export type DebtSide = "lend" | "borrow";
 
 export interface LendingTransactionItem {
   sourceEventId: string;
   source: string;
   amount: number;
-  transferKind: "lend" | "repay";
+  transferKind: DebtTransferKind;
   counterpartyName?: string;
   occurredAt: string;
   message?: string;
@@ -28,10 +30,33 @@ export interface LendingPersonSummary {
   transactions: LendingTransactionItem[];
 }
 
+export interface BorrowingPersonSummary {
+  key: string;
+  name: string;
+  isUnnamed: boolean;
+  borrowed: number;
+  paidBack: number;
+  remaining: number;
+  status: LendingStatus;
+  count: number;
+  lastActivityAt: string;
+  hasMoreTransactions: boolean;
+  transactions: LendingTransactionItem[];
+}
+
 export interface CounterpartyHint {
   name: string;
   lent: number;
   repaid: number;
+  remaining: number;
+  status: LendingStatus;
+  lastActivityAt: string;
+}
+
+export interface BorrowingCounterpartyHint {
+  name: string;
+  borrowed: number;
+  paidBack: number;
   remaining: number;
   status: LendingStatus;
   lastActivityAt: string;
@@ -47,13 +72,37 @@ export interface LendingOverviewStats {
   overpaidCount: number;
   totalPeople: number;
   totalTransactions: number;
+  totalBorrowed: number;
+  totalPaidBack: number;
+  debtOutstanding: number;
+  debtOpenCount: number;
+  debtSettledCount: number;
+  debtOverpaidCount: number;
+  debtPeopleCount: number;
+  debtTransactionsCount: number;
+}
+
+export interface BorrowingOverviewStats {
+  totalBorrowed: number;
+  totalPaidBack: number;
+  outstanding: number;
+  netBalance: number;
+  openCount: number;
+  settledCount: number;
+  overpaidCount: number;
+  totalPeople: number;
+  totalTransactions: number;
 }
 
 export interface LendingReport {
   summary: LendingOverviewStats;
   people: LendingPersonSummary[];
+  debtPeople: LendingPersonSummary[];
   counterpartyHints: CounterpartyHint[];
   counterpartySuggestions: string[];
+  borrowingSummary: BorrowingOverviewStats;
+  borrowingPeople: BorrowingPersonSummary[];
+  borrowingHints: BorrowingCounterpartyHint[];
 }
 
 export const UNNAMED_COUNTERPARTY_KEY = "__unnamed__";
@@ -68,7 +117,7 @@ export function sanitizeCounterpartyName(raw: unknown): string {
 export function normalizeCounterpartyKey(name?: string): string {
   const clean = sanitizeCounterpartyName(name);
   if (!clean) return UNNAMED_COUNTERPARTY_KEY;
-  return clean.toLocaleLowerCase("vi-VN");
+  return clean.normalize("NFC").toLowerCase();
 }
 
 interface RawAggTx {
@@ -83,18 +132,23 @@ interface RawAggTx {
   isManual?: unknown;
 }
 
-interface AggGroupRow {
+interface AggSideGroupRow {
   _id: string;
   sampleName?: string;
-  lent: number;
-  repaid: number;
+  principal: number;
+  settled: number;
   count: number;
   lastActivityAt?: Date | string;
   recentTransactions?: RawAggTx[];
 }
 
+function toDebtTxKind(raw: unknown): DebtTransferKind {
+  if (raw === "repay" || raw === "borrow" || raw === "payback") return raw;
+  return "lend";
+}
+
 function toLendingTxItem(row: RawAggTx): LendingTransactionItem {
-  const kind = row.transferKind === "repay" ? "repay" : "lend";
+  const kind = toDebtTxKind(row.transferKind);
   const cleanName = sanitizeCounterpartyName(row.counterpartyName);
   const occurredIso =
     row.occurredAt instanceof Date
@@ -115,23 +169,20 @@ function toLendingTxItem(row: RawAggTx): LendingTransactionItem {
   };
 }
 
-export async function buildLendingReport(
+async function aggregateDebtSide(
   db: Db,
   userId: ObjectId,
-  options?: {
-    includeTransactions?: boolean;
-    recentPerPerson?: number;
-  },
-): Promise<LendingReport> {
-  const includeTransactions = options?.includeTransactions !== false;
-  const recentPerPerson = Math.max(1, Math.min(options?.recentPerPerson ?? DEFAULT_RECENT_TX_PER_PERSON, 50));
-
+  principalKind: "lend" | "borrow",
+  settledKind: "repay" | "payback",
+  includeTransactions: boolean,
+  recentPerPerson: number,
+) {
   const pipeline: Record<string, unknown>[] = [
     {
       $match: {
         userId,
         direction: "transfer",
-        transferKind: { $in: ["lend", "repay"] },
+        transferKind: { $in: [principalKind, settledKind] },
         amount: { $gt: 0 },
       },
     },
@@ -156,11 +207,11 @@ export async function buildLendingReport(
       $group: {
         _id: "$_cpRawKey",
         sampleName: { $first: "$_cpClean" },
-        lent: {
-          $sum: { $cond: [{ $eq: ["$transferKind", "lend"] }, "$amount", 0] },
+        principal: {
+          $sum: { $cond: [{ $eq: ["$transferKind", principalKind] }, "$amount", 0] },
         },
-        repaid: {
-          $sum: { $cond: [{ $eq: ["$transferKind", "repay"] }, "$amount", 0] },
+        settled: {
+          $sum: { $cond: [{ $eq: ["$transferKind", settledKind] }, "$amount", 0] },
         },
         count: { $sum: 1 },
         lastActivityAt: { $max: "$occurredAt" },
@@ -187,8 +238,8 @@ export async function buildLendingReport(
       $project: {
         _id: 1,
         sampleName: 1,
-        lent: 1,
-        repaid: 1,
+        principal: 1,
+        settled: 1,
         count: 1,
         lastActivityAt: 1,
         ...(includeTransactions
@@ -198,33 +249,32 @@ export async function buildLendingReport(
     },
   ];
 
-  const aggRows = await db.collection("transactions").aggregate<AggGroupRow>(pipeline).toArray();
+  const aggRows = await db.collection("transactions").aggregate<AggSideGroupRow>(pipeline).toArray();
 
-  // Merge any Vietnamese uppercase/whitespace variants cleanly in JS (small number of distinct people)
   const merged = new Map<
     string,
     {
       key: string;
       name: string;
       isUnnamed: boolean;
-      lent: number;
-      repaid: number;
+      principal: number;
+      settled: number;
       count: number;
       lastActivityMs: number;
       transactions: LendingTransactionItem[];
     }
   >();
 
-  let totalLent = 0;
-  let totalRepaid = 0;
+  let totalPrincipal = 0;
+  let totalSettled = 0;
   let totalTransactions = 0;
 
   for (const row of aggRows) {
     const cleanName = sanitizeCounterpartyName(row.sampleName);
     const key = normalizeCounterpartyKey(cleanName);
     const isUnnamed = key === UNNAMED_COUNTERPARTY_KEY;
-    const lent = Number(row.lent ?? 0);
-    const repaid = Number(row.repaid ?? 0);
+    const principal = Number(row.principal ?? 0);
+    const settled = Number(row.settled ?? 0);
     const count = Number(row.count ?? 0);
     const lastMs =
       row.lastActivityAt instanceof Date
@@ -236,8 +286,8 @@ export async function buildLendingReport(
       ? (row.recentTransactions ?? []).map(toLendingTxItem)
       : [];
 
-    totalLent += lent;
-    totalRepaid += repaid;
+    totalPrincipal += principal;
+    totalSettled += settled;
     totalTransactions += count;
 
     const existing = merged.get(key);
@@ -246,15 +296,15 @@ export async function buildLendingReport(
         key,
         name: isUnnamed ? UNNAMED_COUNTERPARTY_LABEL : cleanName,
         isUnnamed,
-        lent,
-        repaid,
+        principal,
+        settled,
         count,
         lastActivityMs: lastMs,
         transactions: txs,
       });
     } else {
-      existing.lent += lent;
-      existing.repaid += repaid;
+      existing.principal += principal;
+      existing.settled += settled;
       existing.count += count;
       if (lastMs > existing.lastActivityMs) {
         existing.lastActivityMs = lastMs;
@@ -273,8 +323,8 @@ export async function buildLendingReport(
   let settledCount = 0;
   let overpaidCount = 0;
 
-  const people: LendingPersonSummary[] = Array.from(merged.values()).map((g) => {
-    const remaining = g.lent - g.repaid;
+  const people = Array.from(merged.values()).map((g) => {
+    const remaining = g.principal - g.settled;
     const status: LendingStatus =
       remaining > 0 ? "open" : remaining < 0 ? "overpaid" : "settled";
     if (status === "open") {
@@ -289,8 +339,8 @@ export async function buildLendingReport(
       key: g.key,
       name: g.name,
       isUnnamed: g.isUnnamed,
-      lent: g.lent,
-      repaid: g.repaid,
+      principal: g.principal,
+      settled: g.settled,
       remaining,
       status,
       count: g.count,
@@ -310,6 +360,67 @@ export async function buildLendingReport(
     return new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime();
   });
 
+  return {
+    totalPrincipal,
+    totalSettled,
+    outstanding,
+    netBalance: totalPrincipal - totalSettled,
+    openCount,
+    settledCount,
+    overpaidCount,
+    totalPeople: people.length,
+    totalTransactions,
+    people,
+  };
+}
+
+export async function buildLendingReport(
+  db: Db,
+  userId: ObjectId,
+  options?: {
+    includeTransactions?: boolean;
+    recentPerPerson?: number;
+  },
+): Promise<LendingReport> {
+  const includeTransactions = options?.includeTransactions !== false;
+  const recentPerPerson = Math.max(
+    1,
+    Math.min(options?.recentPerPerson ?? DEFAULT_RECENT_TX_PER_PERSON, 50),
+  );
+
+  const [lendSide, borrowSide] = await Promise.all([
+    aggregateDebtSide(db, userId, "lend", "repay", includeTransactions, recentPerPerson),
+    aggregateDebtSide(db, userId, "borrow", "payback", includeTransactions, recentPerPerson),
+  ]);
+
+  const people: LendingPersonSummary[] = lendSide.people.map((p) => ({
+    key: p.key,
+    name: p.name,
+    isUnnamed: p.isUnnamed,
+    lent: p.principal,
+    repaid: p.settled,
+    remaining: p.remaining,
+    status: p.status,
+    count: p.count,
+    lastActivityAt: p.lastActivityAt,
+    hasMoreTransactions: p.hasMoreTransactions,
+    transactions: p.transactions,
+  }));
+
+  const borrowingPeople: BorrowingPersonSummary[] = borrowSide.people.map((p) => ({
+    key: p.key,
+    name: p.name,
+    isUnnamed: p.isUnnamed,
+    borrowed: p.principal,
+    paidBack: p.settled,
+    remaining: p.remaining,
+    status: p.status,
+    count: p.count,
+    lastActivityAt: p.lastActivityAt,
+    hasMoreTransactions: p.hasMoreTransactions,
+    transactions: p.transactions,
+  }));
+
   const counterpartyHints: CounterpartyHint[] = people
     .filter((p) => !p.isUnnamed)
     .map((p) => ({
@@ -321,21 +432,79 @@ export async function buildLendingReport(
       lastActivityAt: p.lastActivityAt,
     }));
 
+  const borrowingHints: BorrowingCounterpartyHint[] = borrowingPeople
+    .filter((p) => !p.isUnnamed)
+    .map((p) => ({
+      name: p.name,
+      borrowed: p.borrowed,
+      paidBack: p.paidBack,
+      remaining: p.remaining,
+      status: p.status,
+      lastActivityAt: p.lastActivityAt,
+    }));
+
+  // Combined unique suggestions (lend first, then borrow)
+  const seenNames = new Set<string>();
+  const counterpartySuggestions: string[] = [];
+  for (const name of [...counterpartyHints.map((h) => h.name), ...borrowingHints.map((h) => h.name)]) {
+    const k = normalizeCounterpartyKey(name);
+    if (!seenNames.has(k)) {
+      seenNames.add(k);
+      counterpartySuggestions.push(name);
+    }
+  }
+
+  const debtPeople: LendingPersonSummary[] = borrowSide.people.map((p) => ({
+    key: p.key,
+    name: p.name,
+    isUnnamed: p.isUnnamed,
+    lent: p.principal,
+    repaid: p.settled,
+    remaining: p.remaining,
+    status: p.status,
+    count: p.count,
+    lastActivityAt: p.lastActivityAt,
+    hasMoreTransactions: p.hasMoreTransactions,
+    transactions: p.transactions,
+  }));
+
   return {
     summary: {
-      totalLent,
-      totalRepaid,
-      outstanding,
-      netBalance: totalLent - totalRepaid,
-      openCount,
-      settledCount,
-      overpaidCount,
-      totalPeople: people.length,
-      totalTransactions,
+      totalLent: lendSide.totalPrincipal,
+      totalRepaid: lendSide.totalSettled,
+      outstanding: lendSide.outstanding,
+      netBalance: lendSide.netBalance,
+      openCount: lendSide.openCount,
+      settledCount: lendSide.settledCount,
+      overpaidCount: lendSide.overpaidCount,
+      totalPeople: lendSide.totalPeople,
+      totalTransactions: lendSide.totalTransactions,
+      totalBorrowed: borrowSide.totalPrincipal,
+      totalPaidBack: borrowSide.totalSettled,
+      debtOutstanding: borrowSide.outstanding,
+      debtOpenCount: borrowSide.openCount,
+      debtSettledCount: borrowSide.settledCount,
+      debtOverpaidCount: borrowSide.overpaidCount,
+      debtPeopleCount: borrowSide.totalPeople,
+      debtTransactionsCount: borrowSide.totalTransactions,
     },
     people,
+    debtPeople,
     counterpartyHints,
-    counterpartySuggestions: counterpartyHints.map((h) => h.name),
+    counterpartySuggestions,
+    borrowingSummary: {
+      totalBorrowed: borrowSide.totalPrincipal,
+      totalPaidBack: borrowSide.totalSettled,
+      outstanding: borrowSide.outstanding,
+      netBalance: borrowSide.netBalance,
+      openCount: borrowSide.openCount,
+      settledCount: borrowSide.settledCount,
+      overpaidCount: borrowSide.overpaidCount,
+      totalPeople: borrowSide.totalPeople,
+      totalTransactions: borrowSide.totalTransactions,
+    },
+    borrowingPeople,
+    borrowingHints,
   };
 }
 
@@ -344,16 +513,20 @@ export async function fetchPersonLendingTransactions(
   userId: ObjectId,
   personKey: string,
   limit = 200,
+  side: DebtSide = "lend",
 ): Promise<LendingTransactionItem[]> {
   const safeLimit = Math.max(1, Math.min(limit, 500));
-  const targetKey = personKey === UNNAMED_COUNTERPARTY_KEY
-    ? UNNAMED_COUNTERPARTY_KEY
-    : normalizeCounterpartyKey(personKey);
+  const targetKey =
+    personKey === UNNAMED_COUNTERPARTY_KEY
+      ? UNNAMED_COUNTERPARTY_KEY
+      : normalizeCounterpartyKey(personKey);
+
+  const kinds: DebtTransferKind[] = side === "borrow" ? ["borrow", "payback"] : ["lend", "repay"];
 
   const query: Record<string, unknown> = {
     userId,
     direction: "transfer",
-    transferKind: { $in: ["lend", "repay"] },
+    transferKind: { $in: kinds },
   };
   if (targetKey === UNNAMED_COUNTERPARTY_KEY) {
     query.$or = [
@@ -373,7 +546,10 @@ export async function fetchPersonLendingTransactions(
   const filtered =
     targetKey === UNNAMED_COUNTERPARTY_KEY
       ? rows
-      : rows.filter((r) => normalizeCounterpartyKey(sanitizeCounterpartyName(r.counterpartyName)) === targetKey);
+      : rows.filter(
+          (r) =>
+            normalizeCounterpartyKey(sanitizeCounterpartyName(r.counterpartyName)) === targetKey,
+        );
 
   return filtered.slice(0, safeLimit).map((r) => toLendingTxItem(r as RawAggTx));
 }

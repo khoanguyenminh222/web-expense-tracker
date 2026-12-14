@@ -60,6 +60,7 @@ import { CategoryIcon } from "@/components/CategoryIcon";
 import { KashLogo } from "@/components/KashLogo";
 import {
   TransactionModal,
+  isDebtTransferKind,
   type CounterpartyHintOption,
   type EditableTransaction,
   type TransactionPrefill,
@@ -143,13 +144,21 @@ type LendingOverviewStats = {
   overpaidCount: number;
   totalPeople: number;
   totalTransactions: number;
+  totalBorrowed?: number;
+  totalPaidBack?: number;
+  debtOutstanding?: number;
+  debtOpenCount?: number;
+  debtSettledCount?: number;
+  debtOverpaidCount?: number;
+  debtPeopleCount?: number;
+  debtTransactionsCount?: number;
 };
 
 type LendingTransactionItem = {
   sourceEventId: string;
   source: string;
   amount: number;
-  transferKind: "lend" | "repay";
+  transferKind: "lend" | "repay" | "borrow" | "payback";
   counterpartyName?: string;
   occurredAt: string;
   message?: string;
@@ -174,7 +183,9 @@ type LendingPersonSummary = {
 type LendingReportData = {
   summary: LendingOverviewStats;
   people: LendingPersonSummary[];
+  debtPeople?: LendingPersonSummary[];
   counterpartyHints?: CounterpartyHintOption[];
+  borrowingHints?: CounterpartyHintOption[];
   counterpartySuggestions: string[];
 };
 
@@ -237,6 +248,8 @@ type DashboardData = {
     transferCount?: number;
     lentTotal?: number;
     repaidTotal?: number;
+    borrowedTotal?: number;
+    paidBackTotal?: number;
   };
   prevSummary?: PeriodTotals & { month?: string; transactionCount: number };
   mtdComparison?: { dayCutoff: number; current: PeriodTotals; previous: PeriodTotals };
@@ -249,6 +262,7 @@ type DashboardData = {
   rulesCount?: number;
   lendingSummary?: LendingOverviewStats;
   counterpartyHints?: CounterpartyHintOption[];
+  borrowingHints?: CounterpartyHintOption[];
   counterpartySuggestions?: string[];
   recurring?: RecurringItem[];
   transactions: Transaction[];
@@ -384,6 +398,8 @@ export default function Home() {
     transferCount: 0,
     lentTotal: 0,
     repaidTotal: 0,
+    borrowedTotal: 0,
+    paidBackTotal: 0,
   });
   const [prevSummary, setPrevSummary] = useState<PeriodTotals>({ income: 0, expenses: 0, net: 0 });
   const [mtdComparison, setMtdComparison] = useState<{
@@ -450,12 +466,22 @@ export default function Home() {
     overpaidCount: 0,
     totalPeople: 0,
     totalTransactions: 0,
+    totalBorrowed: 0,
+    totalPaidBack: 0,
+    debtOutstanding: 0,
+    debtOpenCount: 0,
+    debtSettledCount: 0,
+    debtOverpaidCount: 0,
+    debtPeopleCount: 0,
+    debtTransactionsCount: 0,
   });
   const [counterpartyHints, setCounterpartyHints] = useState<CounterpartyHintOption[]>([]);
+  const [borrowingHints, setBorrowingHints] = useState<CounterpartyHintOption[]>([]);
   const [counterpartySuggestions, setCounterpartySuggestions] = useState<string[]>([]);
   const [lendingReport, setLendingReport] = useState<LendingReportData | null>(null);
   const [loadingLending, setLoadingLending] = useState(false);
   const [loadingPersonKey, setLoadingPersonKey] = useState("");
+  const [lendingMode, setLendingMode] = useState<"receivable" | "payable">("receivable");
   const [lendingFilter, setLendingFilter] = useState<"all" | "open" | "settled">("open");
   const [lendingSearch, setLendingSearch] = useState("");
   const [lendingSearchFocused, setLendingSearchFocused] = useState(false);
@@ -586,6 +612,8 @@ export default function Home() {
       transferCount: data.summary.transferCount ?? 0,
       lentTotal: data.summary.lentTotal ?? 0,
       repaidTotal: data.summary.repaidTotal ?? 0,
+      borrowedTotal: data.summary.borrowedTotal ?? 0,
+      paidBackTotal: data.summary.paidBackTotal ?? 0,
     });
     setPrevSummary({
       income: data.prevSummary?.income ?? 0,
@@ -612,6 +640,9 @@ export default function Home() {
     }
     if (Array.isArray(data.counterpartyHints)) {
       setCounterpartyHints(data.counterpartyHints);
+    }
+    if (Array.isArray(data.borrowingHints)) {
+      setBorrowingHints(data.borrowingHints);
     }
     if (Array.isArray(data.counterpartySuggestions)) {
       setCounterpartySuggestions(data.counterpartySuggestions);
@@ -868,6 +899,9 @@ export default function Home() {
       if (Array.isArray(data.counterpartyHints)) {
         setCounterpartyHints(data.counterpartyHints);
       }
+      if (Array.isArray(data.borrowingHints)) {
+        setBorrowingHints(data.borrowingHints);
+      }
       setCounterpartySuggestions(data.counterpartySuggestions ?? []);
     } catch {
       // ignore
@@ -876,33 +910,46 @@ export default function Home() {
     }
   }, []);
 
-  const loadFullPersonLendingHistory = useCallback(async (personKey: string) => {
-    setLoadingPersonKey(personKey);
-    try {
-      const res = await fetch(
-        `/api/lending?person=${encodeURIComponent(personKey)}&limit=500`,
-        { cache: "no-store" },
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as { transactions?: LendingTransactionItem[] };
-      const fullTxs = data.transactions ?? [];
-      setLendingReport((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          people: prev.people.map((p) =>
-            p.key === personKey
-              ? { ...p, transactions: fullTxs, hasMoreTransactions: false }
-              : p,
-          ),
-        };
-      });
-    } catch {
-      // ignore
-    } finally {
-      setLoadingPersonKey("");
-    }
-  }, []);
+  const loadFullPersonLendingHistory = useCallback(
+    async (personKey: string, mode: "receivable" | "payable") => {
+      setLoadingPersonKey(`${mode}:${personKey}`);
+      try {
+        const res = await fetch(
+          `/api/lending?person=${encodeURIComponent(personKey)}&mode=${mode}&limit=500`,
+          { cache: "no-store" },
+        );
+        if (!res.ok) return;
+        const data = (await res.json()) as { transactions?: LendingTransactionItem[] };
+        const fullTxs = data.transactions ?? [];
+        setLendingReport((prev) => {
+          if (!prev) return prev;
+          if (mode === "payable") {
+            return {
+              ...prev,
+              debtPeople: (prev.debtPeople ?? []).map((p) =>
+                p.key === personKey
+                  ? { ...p, transactions: fullTxs, hasMoreTransactions: false }
+                  : p,
+              ),
+            };
+          }
+          return {
+            ...prev,
+            people: prev.people.map((p) =>
+              p.key === personKey
+                ? { ...p, transactions: fullTxs, hasMoreTransactions: false }
+                : p,
+            ),
+          };
+        });
+      } catch {
+        // ignore
+      } finally {
+        setLoadingPersonKey("");
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!account || page !== "lending") return;
@@ -1526,6 +1573,8 @@ export default function Home() {
         transferCount: 0,
         lentTotal: 0,
         repaidTotal: 0,
+        borrowedTotal: 0,
+        paidBackTotal: 0,
       });
       setBudgetDrafts({});
       setEmail("");
@@ -1681,14 +1730,14 @@ export default function Home() {
       const lim = Number(budgetDrafts[c.id] ?? 0);
       return lim > 0
         ? {
-            id: c.id,
-            label: c.label,
-            color: c.color,
-            icon: c.icon ?? "pricetag-outline",
-            spent: c.spent,
-            limit: lim,
-            ratio: c.spent / lim,
-          }
+          id: c.id,
+          label: c.label,
+          color: c.color,
+          icon: c.icon ?? "pricetag-outline",
+          spent: c.spent,
+          limit: lim,
+          ratio: c.spent / lim,
+        }
         : null;
     })
     .filter(
@@ -1718,16 +1767,16 @@ export default function Home() {
   }[] = [
     ...(totalBudgetLimit > 0 && totalBudgetRatio >= 0.8
       ? [
-          {
-            id: TOTAL_BUDGET_KEY,
-            label: "Ngân sách tổng",
-            color: totalBudgetRatio >= 1 ? "#d45842" : "#b87a1e",
-            spent: monthlySummary.expenses,
-            limit: totalBudgetLimit,
-            ratio: totalBudgetRatio,
-            isTotal: true,
-          },
-        ]
+        {
+          id: TOTAL_BUDGET_KEY,
+          label: "Ngân sách tổng",
+          color: totalBudgetRatio >= 1 ? "#d45842" : "#b87a1e",
+          spent: monthlySummary.expenses,
+          limit: totalBudgetLimit,
+          ratio: totalBudgetRatio,
+          isTotal: true,
+        },
+      ]
       : []),
     ...alertCategories,
   ].sort((a, b) => b.ratio - a.ratio);
@@ -1786,23 +1835,23 @@ export default function Home() {
 
   const detailCategory: CategoryRow | null = selectedCategoryDetail
     ? categoryById.get(selectedCategoryDetail.id) ?? {
-        id: selectedCategoryDetail.id,
-        label: selectedCategoryDetail.id,
-        color: "#6b7c74",
-        icon: "apps-outline",
-        direction: selectedCategoryDetail.direction,
-        system: true,
-        spent: 0,
-        earned: 0,
-      }
+      id: selectedCategoryDetail.id,
+      label: selectedCategoryDetail.id,
+      color: "#6b7c74",
+      icon: "apps-outline",
+      direction: selectedCategoryDetail.direction,
+      system: true,
+      spent: 0,
+      earned: 0,
+    }
     : null;
 
   const detailTransactions = selectedCategoryDetail
     ? transactions.filter(
-        (tx) =>
-          (tx.category ?? "other") === selectedCategoryDetail.id &&
-          tx.direction === selectedCategoryDetail.direction,
-      )
+      (tx) =>
+        (tx.category ?? "other") === selectedCategoryDetail.id &&
+        tx.direction === selectedCategoryDetail.direction,
+    )
     : [];
 
   const detailTotal = detailTransactions.reduce((sum, tx) => sum + tx.amount, 0);
@@ -1814,6 +1863,7 @@ export default function Home() {
   const detailPct = detailGrand > 0 ? Math.round((detailTotal / detailGrand) * 100) : 0;
   const detailWeekly = buildWeeklyBuckets(detailTransactions, activeMonth);
 
+  const openDebtCountTotal = lendingSummary.openCount + (lendingSummary.debtOpenCount ?? 0);
   const navItems: { id: NavPage; label: string; icon: ReactNode; badge?: number }[] = [
     { id: "overview", label: "Tổng quan", icon: <LayoutDashboard size={17} strokeWidth={2} /> },
     { id: "yearly", label: "Tổng kết năm", icon: <CalendarRange size={17} strokeWidth={2} /> },
@@ -1824,9 +1874,9 @@ export default function Home() {
     { id: "recurring", label: "Định kỳ", icon: <Repeat size={17} strokeWidth={2} /> },
     {
       id: "lending",
-      label: "Ứng hộ / Thu nợ",
+      label: "Vay & Cho vay",
       icon: <HandCoins size={17} strokeWidth={2} />,
-      badge: lendingSummary.openCount > 0 ? lendingSummary.openCount : undefined,
+      badge: openDebtCountTotal > 0 ? openDebtCountTotal : undefined,
     },
   ];
 
@@ -1844,6 +1894,9 @@ export default function Home() {
     const isTransfer = item.direction === "transfer";
     const isLend = isTransfer && item.transferKind === "lend";
     const isRepay = isTransfer && item.transferKind === "repay";
+    const isBorrow = isTransfer && item.transferKind === "borrow";
+    const isPayback = isTransfer && item.transferKind === "payback";
+    const isDebtItem = isTransfer && isDebtTransferKind(item.transferKind);
     return (
       <article className="mf-tx-row" key={item.sourceEventId}>
         <div
@@ -1853,15 +1906,29 @@ export default function Home() {
               ? "#fef3e7"
               : isRepay
                 ? "#e7f6ee"
-                : isTransfer
-                  ? "#eef2f8"
-                  : getSoftBgForColor(cat?.color ?? "#6b7c74"),
+                : isBorrow
+                  ? "#eef2ff"
+                  : isPayback
+                    ? "#fdeeee"
+                    : isTransfer
+                      ? "#eef2f8"
+                      : getSoftBgForColor(cat?.color ?? "#6b7c74"),
           }}
         >
           {isTransfer ? (
             <ArrowLeftRight
               size={17}
-              color={isLend ? "#b86b14" : isRepay ? "#1f7a4a" : "#3b6cb7"}
+              color={
+                isLend
+                  ? "#b86b14"
+                  : isRepay
+                    ? "#1f7a4a"
+                    : isBorrow
+                      ? "#4f46e5"
+                      : isPayback
+                        ? "#c53f2a"
+                        : "#3b6cb7"
+              }
               strokeWidth={2}
             />
           ) : (
@@ -1872,19 +1939,34 @@ export default function Home() {
           <b>
             {item.source}
             {isTransfer ? (
-              <span className={`mf-tag ${isLend ? "lend" : isRepay ? "repay" : "transfer"}`}>
+              <span
+                className={`mf-tag ${isLend
+                  ? "lend"
+                  : isRepay
+                    ? "repay"
+                    : isBorrow
+                      ? "borrow"
+                      : isPayback
+                        ? "payback"
+                        : "transfer"
+                  }`}
+              >
                 {isLend
                   ? "Ứng hộ / Cho vay"
                   : isRepay
                     ? "Hoàn tiền / Thu nợ"
-                    : item.transferSide === "out"
-                      ? "Chuyển đi"
-                      : item.transferSide === "in"
-                        ? "Nhận về"
-                        : "Chuyển nội bộ"}
+                    : isBorrow
+                      ? "Đi vay / Mượn"
+                      : isPayback
+                        ? "Trả nợ đã vay"
+                        : item.transferSide === "out"
+                          ? "Chuyển đi"
+                          : item.transferSide === "in"
+                            ? "Nhận về"
+                            : "Chuyển nội bộ"}
               </span>
             ) : null}
-            {isTransfer && (isLend || isRepay) && item.counterpartyName ? (
+            {isDebtItem && item.counterpartyName ? (
               <span className="mf-tag counterparty">{item.counterpartyName}</span>
             ) : null}
             {item.isRecurring ? <span className="mf-tag recurring">Định kỳ</span> : null}
@@ -1892,9 +1974,9 @@ export default function Home() {
           </b>
           {item.message ? <p className="mf-tx-msg">{item.message}</p> : null}
           <small>
-            {isLend
+            {isLend || isPayback
               ? "Không tính vào Chi tháng"
-              : isRepay
+              : isRepay || isBorrow
                 ? "Không tính vào Thu tháng"
                 : isTransfer
                   ? "Không tính vào Thu/Chi"
@@ -2137,7 +2219,7 @@ export default function Home() {
               {page === "sources" && "Thống kê Ngân hàng & Ví"}
               {page === "budgets" && "Ngân sách chi tiêu"}
               {page === "recurring" && "Khoản thu chi định kỳ"}
-              {page === "lending" && "Theo dõi Ứng hộ & Thu nợ"}
+              {page === "lending" && "Theo dõi Vay & Cho vay"}
               {page === "yearly" && `Tổng kết năm ${selectedYear}`}
             </h1>
           </div>
@@ -2246,729 +2328,762 @@ export default function Home() {
         {page === "overview" ? (() => {
           const isInitialLoading = !loadedMonth && loading;
           return (
-          <>
-            <section className="mf-summary-grid">
-              <article className="mf-balance-card">
-                <div className="mf-balance-top">
-                  <span>SỐ DƯ {monthLabel.toUpperCase()}</span>
-                  <span className="mf-period-tag">
+            <>
+              <section className="mf-summary-grid">
+                <article className="mf-balance-card">
+                  <div className="mf-balance-top">
+                    <span>SỐ DƯ {monthLabel.toUpperCase()}</span>
+                    <span className="mf-period-tag">
+                      {isInitialLoading
+                        ? "Đang tải…"
+                        : loading
+                          ? `${monthlySummary.transactionCount} GD · Đang đồng bộ…`
+                          : `${monthlySummary.transactionCount} GD thu/chi${monthlySummary.income > 0 ? ` · Tiết kiệm ${monthlySummary.savingsRate}%` : ""}`}
+                    </span>
+                  </div>
+                  <strong>
+                    {isInitialLoading ? "Đang tải dữ liệu…" : showMoney(balance, { signed: "net" })}
+                  </strong>
+                  <div className="mf-balance-bottom">
+                    <div className="mf-balance-meta-col">
+                      {isInitialLoading ? (
+                        <span className="mf-balance-foot">Đang đồng bộ giao dịch từ máy chủ…</span>
+                      ) : heroDeltaPct !== null ? (
+                        <span className={`mf-delta-pill ${heroDeltaPct <= 0 ? "good" : "warn"}`}>
+                          {heroDeltaPct <= 0 ? (
+                            <>
+                              <TrendingDown size={13} /> Chi cùng kỳ giảm
+                            </>
+                          ) : (
+                            <>
+                              <TrendingUp size={13} /> Chi cùng kỳ tăng
+                            </>
+                          )}{" "}
+                          {Math.abs(heroDeltaPct)}% (ngày 1–{mtdComparison.dayCutoff})
+                        </span>
+                      ) : (
+                        <span className="mf-balance-foot">Thu nhập trừ chi tiêu</span>
+                      )}
+                      {!isInitialLoading &&
+                        (monthlySummary.transferCount > 0 ||
+                          monthlySummary.lentTotal > 0 ||
+                          monthlySummary.repaidTotal > 0 ||
+                          monthlySummary.borrowedTotal > 0 ||
+                          monthlySummary.paidBackTotal > 0) ? (
+                        <p className="mf-balance-foot mf-balance-transfer-note">
+                          {[
+                            monthlySummary.transferCount > 0
+                              ? `Đã tách riêng ${monthlySummary.transferCount} lượt chuyển nội bộ`
+                              : "",
+                            monthlySummary.lentTotal > 0
+                              ? `Ứng hộ ${showCompact(monthlySummary.lentTotal)}`
+                              : "",
+                            monthlySummary.repaidTotal > 0
+                              ? `Thu hoàn ${showCompact(monthlySummary.repaidTotal)}`
+                              : "",
+                            monthlySummary.borrowedTotal > 0
+                              ? `Đi vay ${showCompact(monthlySummary.borrowedTotal)}`
+                              : "",
+                            monthlySummary.paidBackTotal > 0
+                              ? `Trả nợ ${showCompact(monthlySummary.paidBackTotal)}`
+                              : "",
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="mf-sparkline" aria-hidden="true">
+                      {sparkHeights.map((h, i) => (
+                        <i key={i} style={{ height: `${h}%` }} />
+                      ))}
+                    </div>
+                  </div>
+                </article>
+
+                <article
+                  className="mf-stat-card clickable"
+                  onClick={() => {
+                    setCatSubTab("income");
+                    setSelectedCategoryDetail(null);
+                    setPage("categories");
+                  }}
+                >
+                  <div className="mf-stat-head">
+                    <span>Tiền vào (Thu)</span>
+                    <span className="mf-stat-icon income">
+                      <ArrowDownLeft size={16} />
+                    </span>
+                  </div>
+                  <strong className="income">
+                    {isInitialLoading ? "Đang tải…" : showMoney(monthlySummary.income, { signed: "income" })}
+                  </strong>
+                  <small>Tổng thu nhập trong {monthLabel}</small>
+                  <div className="mf-mini-bar">
+                    <i style={{ width: `${isInitialLoading ? 0 : incomeBarPct}%`, background: "#258750" }} />
+                  </div>
+                </article>
+
+                <article
+                  className="mf-stat-card clickable"
+                  onClick={() => {
+                    setCatSubTab("expense");
+                    setSelectedCategoryDetail(null);
+                    setPage("categories");
+                  }}
+                >
+                  <div className="mf-stat-head">
+                    <span>Tiền ra (Chi)</span>
+                    <span className="mf-stat-icon expense">
+                      <ArrowUpRight size={16} />
+                    </span>
+                  </div>
+                  <strong className="expense">
+                    {isInitialLoading ? "Đang tải…" : showMoney(monthlySummary.expenses, { signed: "expense" })}
+                  </strong>
+                  <small>
                     {isInitialLoading
-                      ? "Đang tải…"
-                      : loading
-                        ? `${monthlySummary.transactionCount} GD · Đang đồng bộ…`
-                        : `${monthlySummary.transactionCount} GD thu/chi${monthlySummary.income > 0 ? ` · Tiết kiệm ${monthlySummary.savingsRate}%` : ""}`}
-                  </span>
-                </div>
-                <strong>
-                  {isInitialLoading ? "Đang tải dữ liệu…" : showMoney(balance, { signed: "net" })}
-                </strong>
-                <div className="mf-balance-bottom">
-                  <div className="mf-balance-meta-col">
-                    {isInitialLoading ? (
-                      <span className="mf-balance-foot">Đang đồng bộ giao dịch từ máy chủ…</span>
-                    ) : heroDeltaPct !== null ? (
-                      <span className={`mf-delta-pill ${heroDeltaPct <= 0 ? "good" : "warn"}`}>
-                        {heroDeltaPct <= 0 ? (
-                          <>
-                            <TrendingDown size={13} /> Chi cùng kỳ giảm
-                          </>
-                        ) : (
-                          <>
-                            <TrendingUp size={13} /> Chi cùng kỳ tăng
-                          </>
-                        )}{" "}
-                        {Math.abs(heroDeltaPct)}% (ngày 1–{mtdComparison.dayCutoff})
-                      </span>
-                    ) : (
-                      <span className="mf-balance-foot">Thu nhập trừ chi tiêu</span>
-                    )}
-                    {!isInitialLoading &&
-                    (monthlySummary.transferCount > 0 ||
-                    monthlySummary.lentTotal > 0 ||
-                    monthlySummary.repaidTotal > 0) ? (
-                      <p className="mf-balance-foot mf-balance-transfer-note">
-                        {[
-                          monthlySummary.transferCount > 0
-                            ? `Đã tách riêng ${monthlySummary.transferCount} lượt chuyển nội bộ`
-                            : "",
-                          monthlySummary.lentTotal > 0
-                            ? `Ứng hộ ${showCompact(monthlySummary.lentTotal)}`
-                            : "",
-                          monthlySummary.repaidTotal > 0
-                            ? `Thu hoàn ${showCompact(monthlySummary.repaidTotal)}`
-                            : "",
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    ) : null}
+                      ? "Đang đồng bộ…"
+                      : recurringFixedExpense > 0
+                        ? `Chi cố định ~${showCompact(recurringFixedExpense)}/tháng`
+                        : "Tổng chi đã phân loại"}
+                  </small>
+                  <div className="mf-mini-bar">
+                    <i style={{ width: `${isInitialLoading ? 0 : expenseBarPct}%`, background: "#d45842" }} />
                   </div>
-                  <div className="mf-sparkline" aria-hidden="true">
-                    {sparkHeights.map((h, i) => (
-                      <i key={i} style={{ height: `${h}%` }} />
-                    ))}
-                  </div>
-                </div>
-              </article>
-
-              <article
-                className="mf-stat-card clickable"
-                onClick={() => {
-                  setCatSubTab("income");
-                  setSelectedCategoryDetail(null);
-                  setPage("categories");
-                }}
-              >
-                <div className="mf-stat-head">
-                  <span>Tiền vào (Thu)</span>
-                  <span className="mf-stat-icon income">
-                    <ArrowDownLeft size={16} />
-                  </span>
-                </div>
-                <strong className="income">
-                  {isInitialLoading ? "Đang tải…" : showMoney(monthlySummary.income, { signed: "income" })}
-                </strong>
-                <small>Tổng thu nhập trong {monthLabel}</small>
-                <div className="mf-mini-bar">
-                  <i style={{ width: `${isInitialLoading ? 0 : incomeBarPct}%`, background: "#258750" }} />
-                </div>
-              </article>
-
-              <article
-                className="mf-stat-card clickable"
-                onClick={() => {
-                  setCatSubTab("expense");
-                  setSelectedCategoryDetail(null);
-                  setPage("categories");
-                }}
-              >
-                <div className="mf-stat-head">
-                  <span>Tiền ra (Chi)</span>
-                  <span className="mf-stat-icon expense">
-                    <ArrowUpRight size={16} />
-                  </span>
-                </div>
-                <strong className="expense">
-                  {isInitialLoading ? "Đang tải…" : showMoney(monthlySummary.expenses, { signed: "expense" })}
-                </strong>
-                <small>
-                  {isInitialLoading
-                    ? "Đang đồng bộ…"
-                    : recurringFixedExpense > 0
-                      ? `Chi cố định ~${showCompact(recurringFixedExpense)}/tháng`
-                      : "Tổng chi đã phân loại"}
-                </small>
-                <div className="mf-mini-bar">
-                  <i style={{ width: `${isInitialLoading ? 0 : expenseBarPct}%`, background: "#d45842" }} />
-                </div>
-              </article>
-            </section>
-
-            {/* OVERVIEW WALLET BALANCES STRIP */}
-            {isInitialLoading ? (
-              <section className="mf-panel mf-ov-wallets-loading">
-                <span className="mf-spinner" aria-hidden="true" />
-                <span>Đang tải danh sách ví & số dư…</span>
+                </article>
               </section>
-            ) : accounts.length > 0 ? (
-              <section className="mf-panel mf-ov-wallets">
-                <div className="mf-panel-head">
-                  <div>
-                    <h2>Số dư các ví & ngân hàng ({accounts.length})</h2>
-                    <small className="mf-ov-wallet-total">
-                      Tổng số dư các ví:{" "}
-                      <b>
-                        {hideBalances
-                          ? "•••••• ₫"
-                          : formatVnd(
+
+              {/* OVERVIEW WALLET BALANCES STRIP */}
+              {isInitialLoading ? (
+                <section className="mf-panel mf-ov-wallets-loading">
+                  <span className="mf-spinner" aria-hidden="true" />
+                  <span>Đang tải danh sách ví & số dư…</span>
+                </section>
+              ) : accounts.length > 0 ? (
+                <section className="mf-panel mf-ov-wallets">
+                  <div className="mf-panel-head">
+                    <div>
+                      <h2>Số dư các ví & ngân hàng ({accounts.length})</h2>
+                      <small className="mf-ov-wallet-total">
+                        Tổng số dư các ví:{" "}
+                        <b>
+                          {hideBalances
+                            ? "•••••• ₫"
+                            : formatVnd(
                               accounts.reduce(
                                 (sum, a) => sum + (a.currentBalance ?? a.initialBalance ?? 0),
                                 0,
                               ),
                             )}
-                      </b>
-                    </small>
-                  </div>
-                  <button
-                    type="button"
-                    className="mf-btn-soft"
-                    onClick={() => setPage("sources")}
-                  >
-                    Khớp & Quản lý →
-                  </button>
-                </div>
-                <div className="mf-ov-wallet-grid">
-                  {accounts.map((acc) => {
-                    const curBal = acc.currentBalance ?? acc.initialBalance ?? 0;
-                    return (
-                      <button
-                        key={acc.id}
-                        type="button"
-                        className="mf-ov-wallet-card"
-                        onClick={() => {
-                          setFilterSource(acc.name);
-                          setPage("transactions");
-                        }}
-                      >
-                        <div className="mf-ov-wallet-top">
-                          <span
-                            className="mf-acc-preset-badge"
-                            style={{ background: `${acc.color}1c`, color: acc.color }}
-                          >
-                            <AccountTypeIcon type={acc.type} size={15} color={acc.color} />
-                          </span>
-                          <small>{ACCOUNT_TYPE_LABELS[acc.type]}</small>
-                        </div>
-                        <b className="mf-ov-wallet-name" title={acc.name}>
-                          {acc.name}
                         </b>
-                        <strong className={`mf-ov-wallet-bal ${curBal < 0 ? "expense" : ""}`}>
-                          {hideBalances ? "•••••• ₫" : formatVnd(curBal)}
-                        </strong>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            ) : null}
-
-            {/* SMART DAILY ALERTS: Uncategorized Triage, Budget Warnings, Due Recurring, Open Lending */}
-            {uncategorizedCount > 0 ||
-            budgetAlerts.length > 0 ||
-            dueRecurring.length > 0 ||
-            lendingSummary.outstanding > 0 ? (
-              <section className="mf-alerts-stack">
-                {lendingSummary.outstanding > 0 ? (
-                  <div className="mf-alert-banner lending">
-                    <HandCoins size={17} />
-                    <div className="mf-alert-text">
-                      <b>
-                        Còn phải thu {showMoney(lendingSummary.outstanding)} ({lendingSummary.openCount}{" "}
-                        đối tượng chưa trả đủ)
-                      </b>
-                      <small>
-                        Tổng đã ứng xuyên tháng {showMoney(lendingSummary.totalLent)} · Đã thu hoàn{" "}
-                        {showMoney(lendingSummary.totalRepaid)}.
                       </small>
                     </div>
                     <button
                       type="button"
                       className="mf-btn-soft"
-                      onClick={() => setPage("lending")}
+                      onClick={() => setPage("sources")}
                     >
-                      Theo dõi & Thu nợ <ArrowRight size={13} />
+                      Khớp & Quản lý →
                     </button>
                   </div>
-                ) : null}
-                {uncategorizedCount > 0 ? (
-                  <div className="mf-alert-banner info">
-                    <Tags size={17} />
-                    <div className="mf-alert-text">
-                      <b>Có {uncategorizedCount} giao dịch chưa phân loại (“Khác”)</b>
-                      <small>Gán đúng danh mục để biểu đồ và so sánh tháng chính xác 100%.</small>
-                    </div>
-                    <button
-                      type="button"
-                      className="mf-btn-soft"
-                      onClick={() => {
-                        setFilterDir("all");
-                        setFilterSource("all");
-                        setSearchQuery("");
-                        setFilterCategory("other");
-                        setPage("transactions");
-                      }}
-                    >
-                      Phân loại nhanh <ArrowRight size={13} />
-                    </button>
+                  <div className="mf-ov-wallet-grid">
+                    {accounts.map((acc) => {
+                      const curBal = acc.currentBalance ?? acc.initialBalance ?? 0;
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          className="mf-ov-wallet-card"
+                          onClick={() => {
+                            setFilterSource(acc.name);
+                            setPage("transactions");
+                          }}
+                        >
+                          <div className="mf-ov-wallet-top">
+                            <span
+                              className="mf-acc-preset-badge"
+                              style={{ background: `${acc.color}1c`, color: acc.color }}
+                            >
+                              <AccountTypeIcon type={acc.type} size={15} color={acc.color} />
+                            </span>
+                            <small>{ACCOUNT_TYPE_LABELS[acc.type]}</small>
+                          </div>
+                          <b className="mf-ov-wallet-name" title={acc.name}>
+                            {acc.name}
+                          </b>
+                          <strong className={`mf-ov-wallet-bal ${curBal < 0 ? "expense" : ""}`}>
+                            {hideBalances ? "•••••• ₫" : formatVnd(curBal)}
+                          </strong>
+                        </button>
+                      );
+                    })}
                   </div>
-                ) : null}
+                </section>
+              ) : null}
 
-                {budgetAlerts.length > 0 ? (
-                  <div
-                    className={`mf-alert-banner mf-alert-budget ${
-                      exceededBudgetsCount > 0 ? "danger" : "warn"
-                    }`}
-                  >
-                    <div className="mf-alert-budget-top">
-                      <AlertTriangle size={17} />
+              {/* SMART DAILY ALERTS: Uncategorized Triage, Budget Warnings, Due Recurring, Open Lending/Payable */}
+              {uncategorizedCount > 0 ||
+                budgetAlerts.length > 0 ||
+                dueRecurring.length > 0 ||
+                lendingSummary.outstanding > 0 ||
+                (lendingSummary.debtOutstanding ?? 0) > 0 ? (
+                <section className="mf-alerts-stack">
+                  {lendingSummary.outstanding > 0 ? (
+                    <div className="mf-alert-banner lending">
+                      <HandCoins size={17} />
                       <div className="mf-alert-text">
                         <b>
-                          {exceededBudgetsCount > 0 && warningBudgetsCount > 0
-                            ? `${exceededBudgetsCount} ngân sách vượt mức · ${warningBudgetsCount} sắp chạm ngưỡng`
-                            : exceededBudgetsCount > 1
-                              ? `Có ${exceededBudgetsCount} ngân sách đang vượt hạn mức`
-                              : exceededBudgetsCount === 1
-                                ? `${budgetAlerts[0].label} đã dùng ${fmtBudgetPct(budgetAlerts[0].ratio)} hạn mức`
-                                : warningBudgetsCount > 1
-                                  ? `Có ${warningBudgetsCount} ngân sách đã dùng ≥80% hạn mức`
-                                  : `${budgetAlerts[0].label} đã dùng ${fmtBudgetPct(budgetAlerts[0].ratio)} hạn mức`}
+                          Còn phải thu {showMoney(lendingSummary.outstanding)} ({lendingSummary.openCount}{" "}
+                          đối tượng chưa trả đủ)
                         </b>
-                        <small>Bấm vào từng ngân sách bên dưới để xem chi tiết hoặc điều chỉnh hạn mức.</small>
+                        <small>
+                          Tổng đã ứng xuyên tháng {showMoney(lendingSummary.totalLent)} · Đã thu hoàn{" "}
+                          {showMoney(lendingSummary.totalRepaid)}.
+                        </small>
                       </div>
                       <button
                         type="button"
                         className="mf-btn-soft"
-                        onClick={() => setPage("budgets")}
+                        onClick={() => {
+                          setLendingMode("receivable");
+                          setPage("lending");
+                        }}
                       >
-                        Quản lý ngân sách <ArrowRight size={13} />
+                        Theo dõi & Thu nợ <ArrowRight size={13} />
                       </button>
                     </div>
-                    <div className="mf-alert-budget-chips">
-                      {budgetAlerts.map((item) => {
-                        const over = item.ratio >= 1;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            className={`mf-alert-chip ${over ? "danger" : "warn"}`}
-                            onClick={() => {
-                              if (item.isTotal) setPage("budgets");
-                              else openCategoryDetail(item.id, "expense");
-                            }}
-                          >
-                            {item.isTotal ? (
-                              <Target size={13} />
-                            ) : (
-                              <CategoryIcon
-                                name={item.icon ?? "pricetag-outline"}
-                                size={13}
-                                color={over ? "#b83b27" : "#946218"}
-                              />
-                            )}
-                            <span>{item.label}</span>
-                            <strong>{fmtBudgetPct(item.ratio)}</strong>
-                            <em>
-                              ({showCompact(item.spent)}/{showCompact(item.limit)})
-                            </em>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                ) : null}
-
-                {dueRecurring.length > 0 ? (
-                  <div className="mf-alert-banner warn">
-                    <Bell size={17} />
-                    <div className="mf-alert-text">
-                      <b>
-                        {dueRecurring.length} khoản định kỳ đến ngày chưa ghi vào {monthLabel}
-                      </b>
-                      <small>
-                        {dueRecurring
-                          .slice(0, 3)
-                          .map((r) => `${r.title} (ngày ${r.dayOfMonth})`)
-                          .join(", ")}
-                        {dueRecurring.length > 3 ? "…" : ""}
-                      </small>
-                    </div>
-                    {dueRecurring.some((r) => !r.isVariable && r.amount > 0) ? (
-                      <button
-                        type="button"
-                        className="mf-btn-primary"
-                        disabled={savingRecurring}
-                        onClick={() =>
-                          void handleApplyRecurring(
-                            dueRecurring
-                              .filter((r) => !r.isVariable && r.amount > 0)
-                              .map((r) => r.id),
-                          )
-                        }
-                      >
-                        <CheckCheck size={14} /> Ghi khoản cố định
-                      </button>
-                    ) : null}
-                    {dueRecurring.some((r) => r.isVariable || r.amount <= 0) ? (
+                  ) : null}
+                  {(lendingSummary.debtOutstanding ?? 0) > 0 ? (
+                    <div className="mf-alert-banner payable">
+                      <HandCoins size={17} />
+                      <div className="mf-alert-text">
+                        <b>
+                          Bạn đang vay {showMoney(lendingSummary.debtOutstanding ?? 0)} (
+                          {lendingSummary.debtOpenCount ?? 0} khoản chưa trả hết)
+                        </b>
+                        <small>
+                          Tổng đã vay {showMoney(lendingSummary.totalBorrowed ?? 0)} · Đã trả{" "}
+                          {showMoney(lendingSummary.totalPaidBack ?? 0)}.
+                        </small>
+                      </div>
                       <button
                         type="button"
                         className="mf-btn-soft"
-                        onClick={() => setPage("recurring")}
+                        onClick={() => {
+                          setLendingMode("payable");
+                          setPage("lending");
+                        }}
                       >
-                        Nhập tiền hóa đơn <ArrowRight size={13} />
+                        Xem & Trả nợ <ArrowRight size={13} />
                       </button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </section>
-            ) : null}
+                    </div>
+                  ) : null}
+                  {uncategorizedCount > 0 ? (
+                    <div className="mf-alert-banner info">
+                      <Tags size={17} />
+                      <div className="mf-alert-text">
+                        <b>Có {uncategorizedCount} giao dịch chưa phân loại (“Khác”)</b>
+                        <small>Gán đúng danh mục để biểu đồ và so sánh tháng chính xác 100%.</small>
+                      </div>
+                      <button
+                        type="button"
+                        className="mf-btn-soft"
+                        onClick={() => {
+                          setFilterDir("all");
+                          setFilterSource("all");
+                          setSearchQuery("");
+                          setFilterCategory("other");
+                          setPage("transactions");
+                        }}
+                      >
+                        Phân loại nhanh <ArrowRight size={13} />
+                      </button>
+                    </div>
+                  ) : null}
 
-            {/* PACKAGE A: Multi-period Comparison Panel (MTD / Previous Month / YoY) */}
-            <section className="mf-panel">
-              <div className="mf-panel-head">
-                <div>
-                  <h2>So sánh với các kỳ trước</h2>
-                  <p>
-                    {compareMode === "mtd"
-                      ? `Cùng kỳ ngày 1–${mtdComparison.dayCutoff} tháng này so với ngày 1–${mtdComparison.dayCutoff} tháng trước`
-                      : compareMode === "prev"
-                        ? `Toàn bộ ${monthLabel} so với cả tháng trước`
-                        : `Cùng kỳ năm trước: ${monthLabel} so với ${formatMonthLabel(yoySummary.month)}`}
-                  </p>
-                </div>
-                <div className="mf-mini-toggle">
-                  <button
-                    type="button"
-                    className={compareMode === "mtd" ? "active" : ""}
-                    onClick={() => setCompareMode("mtd")}
-                  >
-                    Cùng kỳ (MTD)
-                  </button>
-                  <button
-                    type="button"
-                    className={compareMode === "prev" ? "active" : ""}
-                    onClick={() => setCompareMode("prev")}
-                  >
-                    Tháng trước
-                  </button>
-                  <button
-                    type="button"
-                    className={compareMode === "yoy" ? "active" : ""}
-                    onClick={() => setCompareMode("yoy")}
-                  >
-                    Năm trước
-                  </button>
-                </div>
-              </div>
+                  {budgetAlerts.length > 0 ? (
+                    <div
+                      className={`mf-alert-banner mf-alert-budget ${exceededBudgetsCount > 0 ? "danger" : "warn"
+                        }`}
+                    >
+                      <div className="mf-alert-budget-top">
+                        <AlertTriangle size={17} />
+                        <div className="mf-alert-text">
+                          <b>
+                            {exceededBudgetsCount > 0 && warningBudgetsCount > 0
+                              ? `${exceededBudgetsCount} ngân sách vượt mức · ${warningBudgetsCount} sắp chạm ngưỡng`
+                              : exceededBudgetsCount > 1
+                                ? `Có ${exceededBudgetsCount} ngân sách đang vượt hạn mức`
+                                : exceededBudgetsCount === 1
+                                  ? `${budgetAlerts[0].label} đã dùng ${fmtBudgetPct(budgetAlerts[0].ratio)} hạn mức`
+                                  : warningBudgetsCount > 1
+                                    ? `Có ${warningBudgetsCount} ngân sách đã dùng ≥80% hạn mức`
+                                    : `${budgetAlerts[0].label} đã dùng ${fmtBudgetPct(budgetAlerts[0].ratio)} hạn mức`}
+                          </b>
+                          <small>Bấm vào từng ngân sách bên dưới để xem chi tiết hoặc điều chỉnh hạn mức.</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="mf-btn-soft"
+                          onClick={() => setPage("budgets")}
+                        >
+                          Quản lý ngân sách <ArrowRight size={13} />
+                        </button>
+                      </div>
+                      <div className="mf-alert-budget-chips">
+                        {budgetAlerts.map((item) => {
+                          const over = item.ratio >= 1;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              className={`mf-alert-chip ${over ? "danger" : "warn"}`}
+                              onClick={() => {
+                                if (item.isTotal) setPage("budgets");
+                                else openCategoryDetail(item.id, "expense");
+                              }}
+                            >
+                              {item.isTotal ? (
+                                <Target size={13} />
+                              ) : (
+                                <CategoryIcon
+                                  name={item.icon ?? "pricetag-outline"}
+                                  size={13}
+                                  color={over ? "#b83b27" : "#946218"}
+                                />
+                              )}
+                              <span>{item.label}</span>
+                              <strong>{fmtBudgetPct(item.ratio)}</strong>
+                              <em>
+                                ({showCompact(item.spent)}/{showCompact(item.limit)})
+                              </em>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
 
-              <div className="mf-compare-grid">
-                <div className="mf-compare-box">
-                  <span>Tiền vào</span>
-                  <strong className="income">{showMoney(cmpCurrent.income)}</strong>
-                  <div className="mf-compare-foot">
-                    <small>Kỳ trước: {showCompact(cmpBase.income)}</small>
-                    {cmpIncomePct !== null ? (
-                      <em className={cmpIncomePct >= 0 ? "good" : "bad"}>
-                        {cmpIncomePct >= 0 ? `+${cmpIncomePct}%` : `${cmpIncomePct}%`}
-                      </em>
-                    ) : (
-                      <em className="neutral">Mới</em>
-                    )}
-                  </div>
-                </div>
+                  {dueRecurring.length > 0 ? (
+                    <div className="mf-alert-banner warn">
+                      <Bell size={17} />
+                      <div className="mf-alert-text">
+                        <b>
+                          {dueRecurring.length} khoản định kỳ đến ngày chưa ghi vào {monthLabel}
+                        </b>
+                        <small>
+                          {dueRecurring
+                            .slice(0, 3)
+                            .map((r) => `${r.title} (ngày ${r.dayOfMonth})`)
+                            .join(", ")}
+                          {dueRecurring.length > 3 ? "…" : ""}
+                        </small>
+                      </div>
+                      {dueRecurring.some((r) => !r.isVariable && r.amount > 0) ? (
+                        <button
+                          type="button"
+                          className="mf-btn-primary"
+                          disabled={savingRecurring}
+                          onClick={() =>
+                            void handleApplyRecurring(
+                              dueRecurring
+                                .filter((r) => !r.isVariable && r.amount > 0)
+                                .map((r) => r.id),
+                            )
+                          }
+                        >
+                          <CheckCheck size={14} /> Ghi khoản cố định
+                        </button>
+                      ) : null}
+                      {dueRecurring.some((r) => r.isVariable || r.amount <= 0) ? (
+                        <button
+                          type="button"
+                          className="mf-btn-soft"
+                          onClick={() => setPage("recurring")}
+                        >
+                          Nhập tiền hóa đơn <ArrowRight size={13} />
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
 
-                <div className="mf-compare-box">
-                  <span>Tiền ra</span>
-                  <strong className="expense">{showMoney(cmpCurrent.expenses)}</strong>
-                  <div className="mf-compare-foot">
-                    <small>Kỳ trước: {showCompact(cmpBase.expenses)}</small>
-                    {cmpExpensePct !== null ? (
-                      <em className={cmpExpensePct <= 0 ? "good" : "bad"}>
-                        {cmpExpensePct > 0 ? `+${cmpExpensePct}%` : `${cmpExpensePct}%`}
-                      </em>
-                    ) : (
-                      <em className="neutral">Mới</em>
-                    )}
-                  </div>
-                </div>
-
-                <div className="mf-compare-box">
-                  <span>Tiết kiệm ròng (Thu − Chi)</span>
-                  <strong className={cmpCurrent.net >= 0 ? "income" : "expense"}>
-                    {showMoney(cmpCurrent.net, { signed: "net" })}
-                  </strong>
-                  <div className="mf-compare-foot">
-                    <small>Kỳ trước: {showCompact(cmpBase.net)}</small>
-                    <em className={cmpNetDiff >= 0 ? "good" : "bad"}>
-                      {cmpNetDiff >= 0 ? `+${showCompact(cmpNetDiff)}` : showCompact(cmpNetDiff)}
-                    </em>
-                  </div>
-                </div>
-              </div>
-            </section>
-
-            {/* PACKAGE A: 6-Month Trend Chart + Donut Chart */}
-            <section className="mf-two-col">
-              <div className="mf-panel">
+              {/* PACKAGE A: Multi-period Comparison Panel (MTD / Previous Month / YoY) */}
+              <section className="mf-panel">
                 <div className="mf-panel-head">
                   <div>
-                    <h2>Xu hướng 6 tháng gần nhất</h2>
-                    <p>Bấm vào từng tháng để chuyển nhanh sang tháng đó</p>
-                  </div>
-                </div>
-                <SixMonthTrendChart
-                  points={trend6Months}
-                  activeMonth={activeMonth}
-                  masked={hideBalances}
-                  onSelectMonth={(m) => setSelectedMonth(m)}
-                />
-              </div>
-
-              <div className="mf-panel">
-                <div className="mf-panel-head">
-                  <div>
-                    <h2>Cơ cấu theo danh mục</h2>
-                    <p>Bấm vào danh mục để mở trang chi tiết riêng</p>
+                    <h2>So sánh với các kỳ trước</h2>
+                    <p>
+                      {compareMode === "mtd"
+                        ? `Cùng kỳ ngày 1–${mtdComparison.dayCutoff} tháng này so với ngày 1–${mtdComparison.dayCutoff} tháng trước`
+                        : compareMode === "prev"
+                          ? `Toàn bộ ${monthLabel} so với cả tháng trước`
+                          : `Cùng kỳ năm trước: ${monthLabel} so với ${formatMonthLabel(yoySummary.month)}`}
+                    </p>
                   </div>
                   <div className="mf-mini-toggle">
                     <button
                       type="button"
-                      className={overviewDonutMode === "expense" ? "active" : ""}
-                      onClick={() => setOverviewDonutMode("expense")}
+                      className={compareMode === "mtd" ? "active" : ""}
+                      onClick={() => setCompareMode("mtd")}
                     >
-                      Chi tiêu
+                      Cùng kỳ (MTD)
                     </button>
                     <button
                       type="button"
-                      className={overviewDonutMode === "income" ? "active" : ""}
-                      onClick={() => setOverviewDonutMode("income")}
+                      className={compareMode === "prev" ? "active" : ""}
+                      onClick={() => setCompareMode("prev")}
                     >
-                      Thu nhập
+                      Tháng trước
+                    </button>
+                    <button
+                      type="button"
+                      className={compareMode === "yoy" ? "active" : ""}
+                      onClick={() => setCompareMode("yoy")}
+                    >
+                      Năm trước
                     </button>
                   </div>
                 </div>
-                <DonutChart
-                  items={overviewDonutMode === "expense" ? expenseDonutSlices : incomeDonutSlices}
-                  total={
-                    overviewDonutMode === "expense"
-                      ? monthlySummary.expenses
-                      : monthlySummary.income
-                  }
-                  centerLabel={overviewDonutMode === "expense" ? "Tổng chi" : "Tổng thu"}
-                  maxLegend={5}
-                  masked={hideBalances}
-                  onSelect={(id) => openCategoryDetail(id, overviewDonutMode)}
-                />
-              </div>
-            </section>
 
-            {/* Weekly Bar Chart + Bank/E-Wallet Stats */}
-            <section className="mf-two-col">
-              <div className="mf-panel">
-                <div className="mf-panel-head">
-                  <div>
-                    <h2>Biểu đồ thu chi theo tuần</h2>
-                    <p>Dòng tiền từng tuần trong {monthLabel}</p>
+                <div className="mf-compare-grid">
+                  <div className="mf-compare-box">
+                    <span>Tiền vào</span>
+                    <strong className="income">{showMoney(cmpCurrent.income)}</strong>
+                    <div className="mf-compare-foot">
+                      <small>Kỳ trước: {showCompact(cmpBase.income)}</small>
+                      {cmpIncomePct !== null ? (
+                        <em className={cmpIncomePct >= 0 ? "good" : "bad"}>
+                          {cmpIncomePct >= 0 ? `+${cmpIncomePct}%` : `${cmpIncomePct}%`}
+                        </em>
+                      ) : (
+                        <em className="neutral">Mới</em>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mf-compare-box">
+                    <span>Tiền ra</span>
+                    <strong className="expense">{showMoney(cmpCurrent.expenses)}</strong>
+                    <div className="mf-compare-foot">
+                      <small>Kỳ trước: {showCompact(cmpBase.expenses)}</small>
+                      {cmpExpensePct !== null ? (
+                        <em className={cmpExpensePct <= 0 ? "good" : "bad"}>
+                          {cmpExpensePct > 0 ? `+${cmpExpensePct}%` : `${cmpExpensePct}%`}
+                        </em>
+                      ) : (
+                        <em className="neutral">Mới</em>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mf-compare-box">
+                    <span>Tiết kiệm ròng (Thu − Chi)</span>
+                    <strong className={cmpCurrent.net >= 0 ? "income" : "expense"}>
+                      {showMoney(cmpCurrent.net, { signed: "net" })}
+                    </strong>
+                    <div className="mf-compare-foot">
+                      <small>Kỳ trước: {showCompact(cmpBase.net)}</small>
+                      <em className={cmpNetDiff >= 0 ? "good" : "bad"}>
+                        {cmpNetDiff >= 0 ? `+${showCompact(cmpNetDiff)}` : showCompact(cmpNetDiff)}
+                      </em>
+                    </div>
                   </div>
                 </div>
-                <WeeklyBarChart buckets={weeklyBuckets} mode="both" masked={hideBalances} />
-              </div>
+              </section>
 
-              <div className="mf-panel">
+              {/* PACKAGE A: 6-Month Trend Chart + Donut Chart */}
+              <section className="mf-two-col">
+                <div className="mf-panel">
+                  <div className="mf-panel-head">
+                    <div>
+                      <h2>Xu hướng 6 tháng gần nhất</h2>
+                      <p>Bấm vào từng tháng để chuyển nhanh sang tháng đó</p>
+                    </div>
+                  </div>
+                  <SixMonthTrendChart
+                    points={trend6Months}
+                    activeMonth={activeMonth}
+                    masked={hideBalances}
+                    onSelectMonth={(m) => setSelectedMonth(m)}
+                  />
+                </div>
+
+                <div className="mf-panel">
+                  <div className="mf-panel-head">
+                    <div>
+                      <h2>Cơ cấu theo danh mục</h2>
+                      <p>Bấm vào danh mục để mở trang chi tiết riêng</p>
+                    </div>
+                    <div className="mf-mini-toggle">
+                      <button
+                        type="button"
+                        className={overviewDonutMode === "expense" ? "active" : ""}
+                        onClick={() => setOverviewDonutMode("expense")}
+                      >
+                        Chi tiêu
+                      </button>
+                      <button
+                        type="button"
+                        className={overviewDonutMode === "income" ? "active" : ""}
+                        onClick={() => setOverviewDonutMode("income")}
+                      >
+                        Thu nhập
+                      </button>
+                    </div>
+                  </div>
+                  <DonutChart
+                    items={overviewDonutMode === "expense" ? expenseDonutSlices : incomeDonutSlices}
+                    total={
+                      overviewDonutMode === "expense"
+                        ? monthlySummary.expenses
+                        : monthlySummary.income
+                    }
+                    centerLabel={overviewDonutMode === "expense" ? "Tổng chi" : "Tổng thu"}
+                    maxLegend={5}
+                    masked={hideBalances}
+                    onSelect={(id) => openCategoryDetail(id, overviewDonutMode)}
+                  />
+                </div>
+              </section>
+
+              {/* Weekly Bar Chart + Bank/E-Wallet Stats */}
+              <section className="mf-two-col">
+                <div className="mf-panel">
+                  <div className="mf-panel-head">
+                    <div>
+                      <h2>Biểu đồ thu chi theo tuần</h2>
+                      <p>Dòng tiền từng tuần trong {monthLabel}</p>
+                    </div>
+                  </div>
+                  <WeeklyBarChart buckets={weeklyBuckets} mode="both" masked={hideBalances} />
+                </div>
+
+                <div className="mf-panel">
+                  <div className="mf-panel-head">
+                    <div>
+                      <h2>Ngân hàng & Ví điện tử</h2>
+                      <p>Tổng thu chi từng nguồn tiền trong {monthLabel}</p>
+                    </div>
+                    <button type="button" className="mf-text-btn" onClick={() => setPage("sources")}>
+                      Chi tiết <ArrowRight size={14} />
+                    </button>
+                  </div>
+
+                  {sourceStats.length === 0 ? (
+                    <div className="mf-empty-compact">
+                      <p>Chưa có giao dịch từ ngân hàng hoặc ví điện tử nào trong {monthLabel}.</p>
+                    </div>
+                  ) : (
+                    <div className="mf-source-mini-list">
+                      {sourceStats.slice(0, 4).map((src, idx) => (
+                        <button
+                          key={src.source}
+                          type="button"
+                          className="mf-source-mini-row"
+                          onClick={() => openSourceTransactions(src.source)}
+                        >
+                          <span
+                            className="mf-source-badge"
+                            style={{ background: getSourceColor(src.source, idx) }}
+                          >
+                            {src.source.slice(0, 2).toUpperCase()}
+                          </span>
+                          <span className="mf-source-mid">
+                            <b>{src.source}</b>
+                            <small>{src.count} giao dịch</small>
+                          </span>
+                          <span className="mf-source-nums">
+                            {src.income > 0 ? <em className="income">+{showCompact(src.income)}</em> : null}
+                            {src.expenses > 0 ? (
+                              <em className="expense">−{showCompact(src.expenses)}</em>
+                            ) : null}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Overview Monthly Budgets Summary (Total + All Tracked Category Budgets) */}
+              <section className="mf-panel">
                 <div className="mf-panel-head">
                   <div>
-                    <h2>Ngân hàng & Ví điện tử</h2>
-                    <p>Tổng thu chi từng nguồn tiền trong {monthLabel}</p>
+                    <h2>Ngân sách chi tháng</h2>
+                    <p>
+                      {totalBudgetLimit > 0 || budgetedCategories.length > 0
+                        ? `Đang theo dõi ${(totalBudgetLimit > 0 ? 1 : 0) + budgetedCategories.length} hạn mức${exceededBudgetsCount > 0 ? ` · ${exceededBudgetsCount} vượt mức` : ""
+                        }`
+                        : `Đặt giới hạn chi tiêu cho ${monthLabel} để theo dõi sát hơn`}
+                    </p>
                   </div>
-                  <button type="button" className="mf-text-btn" onClick={() => setPage("sources")}>
-                    Chi tiết <ArrowRight size={14} />
+                  <button type="button" className="mf-text-btn" onClick={() => setPage("budgets")}>
+                    {totalBudgetLimit > 0 || budgetedCategories.length > 0 ? "Quản lý ngân sách" : "+ Đặt ngân sách"}{" "}
+                    <ArrowRight size={14} />
                   </button>
                 </div>
 
-                {sourceStats.length === 0 ? (
+                {totalBudgetLimit === 0 && budgetedCategories.length === 0 ? (
                   <div className="mf-empty-compact">
-                    <p>Chưa có giao dịch từ ngân hàng hoặc ví điện tử nào trong {monthLabel}.</p>
+                    <p>Chưa thiết lập ngân sách tháng hoặc hạn mức từng danh mục.</p>
                   </div>
                 ) : (
-                  <div className="mf-source-mini-list">
-                    {sourceStats.slice(0, 4).map((src, idx) => (
-                      <button
-                        key={src.source}
-                        type="button"
-                        className="mf-source-mini-row"
-                        onClick={() => openSourceTransactions(src.source)}
+                  <div className="mf-ov-budget-wrap">
+                    {totalBudgetLimit > 0 ? (
+                      <div
+                        className={`mf-ov-budget-total ${totalBudgetRatio >= 1 ? "danger" : totalBudgetRatio >= 0.8 ? "warn" : ""
+                          }`}
+                        onClick={() => setPage("budgets")}
                       >
-                        <span
-                          className="mf-source-badge"
-                          style={{ background: getSourceColor(src.source, idx) }}
-                        >
-                          {src.source.slice(0, 2).toUpperCase()}
-                        </span>
-                        <span className="mf-source-mid">
-                          <b>{src.source}</b>
-                          <small>{src.count} giao dịch</small>
-                        </span>
-                        <span className="mf-source-nums">
-                          {src.income > 0 ? <em className="income">+{showCompact(src.income)}</em> : null}
-                          {src.expenses > 0 ? (
-                            <em className="expense">−{showCompact(src.expenses)}</em>
-                          ) : null}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </section>
-
-            {/* Overview Monthly Budgets Summary (Total + All Tracked Category Budgets) */}
-            <section className="mf-panel">
-              <div className="mf-panel-head">
-                <div>
-                  <h2>Ngân sách chi tháng</h2>
-                  <p>
-                    {totalBudgetLimit > 0 || budgetedCategories.length > 0
-                      ? `Đang theo dõi ${(totalBudgetLimit > 0 ? 1 : 0) + budgetedCategories.length} hạn mức${
-                          exceededBudgetsCount > 0 ? ` · ${exceededBudgetsCount} vượt mức` : ""
-                        }`
-                      : `Đặt giới hạn chi tiêu cho ${monthLabel} để theo dõi sát hơn`}
-                  </p>
-                </div>
-                <button type="button" className="mf-text-btn" onClick={() => setPage("budgets")}>
-                  {totalBudgetLimit > 0 || budgetedCategories.length > 0 ? "Quản lý ngân sách" : "+ Đặt ngân sách"}{" "}
-                  <ArrowRight size={14} />
-                </button>
-              </div>
-
-              {totalBudgetLimit === 0 && budgetedCategories.length === 0 ? (
-                <div className="mf-empty-compact">
-                  <p>Chưa thiết lập ngân sách tháng hoặc hạn mức từng danh mục.</p>
-                </div>
-              ) : (
-                <div className="mf-ov-budget-wrap">
-                  {totalBudgetLimit > 0 ? (
-                    <div
-                      className={`mf-ov-budget-total ${
-                        totalBudgetRatio >= 1 ? "danger" : totalBudgetRatio >= 0.8 ? "warn" : ""
-                      }`}
-                      onClick={() => setPage("budgets")}
-                    >
-                      <div className="mf-ov-budget-head">
-                        <div className="mf-ov-budget-title">
-                          <Target size={16} />
-                          <b>Ngân sách tổng tháng</b>
-                          <span
-                            className={`mf-ov-pct ${
-                              totalBudgetRatio >= 1
+                        <div className="mf-ov-budget-head">
+                          <div className="mf-ov-budget-title">
+                            <Target size={16} />
+                            <b>Ngân sách tổng tháng</b>
+                            <span
+                              className={`mf-ov-pct ${totalBudgetRatio >= 1
                                 ? "danger"
                                 : totalBudgetRatio >= 0.8
                                   ? "warn"
                                   : "ok"
-                            }`}
-                          >
-                            Đã dùng {fmtBudgetPct(totalBudgetRatio)}
+                                }`}
+                            >
+                              Đã dùng {fmtBudgetPct(totalBudgetRatio)}
+                            </span>
+                          </div>
+                          <span className="mf-ov-budget-nums">
+                            <strong>{showMoney(monthlySummary.expenses)}</strong> /{" "}
+                            {showMoney(totalBudgetLimit)}
                           </span>
                         </div>
-                        <span className="mf-ov-budget-nums">
-                          <strong>{showMoney(monthlySummary.expenses)}</strong> /{" "}
-                          {showMoney(totalBudgetLimit)}
-                        </span>
-                      </div>
-                      <div className="mf-progress-track">
-                        <i
-                          style={{
-                            width: `${Math.min(100, Math.round(totalBudgetRatio * 100))}%`,
-                            background:
+                        <div className="mf-progress-track">
+                          <i
+                            style={{
+                              width: `${Math.min(100, Math.round(totalBudgetRatio * 100))}%`,
+                              background:
+                                totalBudgetRatio >= 1
+                                  ? "#d45842"
+                                  : totalBudgetRatio >= 0.8
+                                    ? "#d99026"
+                                    : "#258750",
+                            }}
+                          />
+                        </div>
+                        <div className="mf-ov-budget-foot">
+                          <small
+                            className={
                               totalBudgetRatio >= 1
-                                ? "#d45842"
+                                ? "expense"
                                 : totalBudgetRatio >= 0.8
-                                  ? "#d99026"
-                                  : "#258750",
-                          }}
-                        />
-                      </div>
-                      <div className="mf-ov-budget-foot">
-                        <small
-                          className={
-                            totalBudgetRatio >= 1
-                              ? "expense"
-                              : totalBudgetRatio >= 0.8
-                                ? "warn-txt"
-                                : "income"
-                          }
-                        >
-                          {totalBudgetRatio >= 1
-                            ? `Vượt ${showMoney(monthlySummary.expenses - totalBudgetLimit)} (+${Math.round((totalBudgetRatio - 1) * 100)}%)`
-                            : `Còn ${showMoney(totalBudgetLimit - monthlySummary.expenses)}`}
-                        </small>
-                        {dailySafeSpend > 0 ? (
-                          <small>An toàn ~{showCompact(dailySafeSpend)}/ngày</small>
-                        ) : null}
-                      </div>
-                    </div>
-                  ) : null}
-
-                  {budgetedCategories.length > 0 ? (
-                    <div className="mf-ov-budget-grid">
-                      {budgetedCategories.map((b) => {
-                        const over = b.ratio >= 1;
-                        const warn = b.ratio >= 0.8 && b.ratio < 1;
-                        const barColor = over ? "#d45842" : warn ? "#d99026" : b.color;
-                        return (
-                          <button
-                            key={b.id}
-                            type="button"
-                            className={`mf-ov-budget-item ${over ? "danger" : warn ? "warn" : ""}`}
-                            onClick={() => openCategoryDetail(b.id, "expense")}
+                                  ? "warn-txt"
+                                  : "income"
+                            }
                           >
-                            <div className="mf-ov-budget-item-top">
-                              <span
-                                className="mf-ov-budget-ico"
-                                style={{ background: getSoftBgForColor(b.color) }}
-                              >
-                                <CategoryIcon name={b.icon} size={15} color={b.color} />
-                              </span>
-                              <div className="mf-ov-budget-item-title">
-                                <b>{b.label}</b>
-                                <small>
-                                  {showCompact(b.spent)} / {showCompact(b.limit)}
+                            {totalBudgetRatio >= 1
+                              ? `Vượt ${showMoney(monthlySummary.expenses - totalBudgetLimit)} (+${Math.round((totalBudgetRatio - 1) * 100)}%)`
+                              : `Còn ${showMoney(totalBudgetLimit - monthlySummary.expenses)}`}
+                          </small>
+                          {dailySafeSpend > 0 ? (
+                            <small>An toàn ~{showCompact(dailySafeSpend)}/ngày</small>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {budgetedCategories.length > 0 ? (
+                      <div className="mf-ov-budget-grid">
+                        {budgetedCategories.map((b) => {
+                          const over = b.ratio >= 1;
+                          const warn = b.ratio >= 0.8 && b.ratio < 1;
+                          const barColor = over ? "#d45842" : warn ? "#d99026" : b.color;
+                          return (
+                            <button
+                              key={b.id}
+                              type="button"
+                              className={`mf-ov-budget-item ${over ? "danger" : warn ? "warn" : ""}`}
+                              onClick={() => openCategoryDetail(b.id, "expense")}
+                            >
+                              <div className="mf-ov-budget-item-top">
+                                <span
+                                  className="mf-ov-budget-ico"
+                                  style={{ background: getSoftBgForColor(b.color) }}
+                                >
+                                  <CategoryIcon name={b.icon} size={15} color={b.color} />
+                                </span>
+                                <div className="mf-ov-budget-item-title">
+                                  <b>{b.label}</b>
+                                  <small>
+                                    {showCompact(b.spent)} / {showCompact(b.limit)}
+                                  </small>
+                                </div>
+                                <span
+                                  className={`mf-ov-pct ${over ? "danger" : warn ? "warn" : "ok"}`}
+                                >
+                                  Đã dùng {fmtBudgetPct(b.ratio)}
+                                </span>
+                              </div>
+                              <div className="mf-progress-track">
+                                <i
+                                  style={{
+                                    width: `${Math.min(100, Math.round(b.ratio * 100))}%`,
+                                    background: barColor,
+                                  }}
+                                />
+                              </div>
+                              <div className="mf-ov-budget-foot">
+                                <small className={over ? "expense" : warn ? "warn-txt" : ""}>
+                                  {over
+                                    ? `Vượt ${showMoney(b.spent - b.limit)} (+${Math.round((b.ratio - 1) * 100)}%)`
+                                    : `Còn ${showMoney(b.limit - b.spent)}`}
                                 </small>
                               </div>
-                              <span
-                                className={`mf-ov-pct ${over ? "danger" : warn ? "warn" : "ok"}`}
-                              >
-                                Đã dùng {fmtBudgetPct(b.ratio)}
-                              </span>
-                            </div>
-                            <div className="mf-progress-track">
-                              <i
-                                style={{
-                                  width: `${Math.min(100, Math.round(b.ratio * 100))}%`,
-                                  background: barColor,
-                                }}
-                              />
-                            </div>
-                            <div className="mf-ov-budget-foot">
-                              <small className={over ? "expense" : warn ? "warn-txt" : ""}>
-                                {over
-                                  ? `Vượt ${showMoney(b.spent - b.limit)} (+${Math.round((b.ratio - 1) * 100)}%)`
-                                  : `Còn ${showMoney(b.limit - b.spent)}`}
-                              </small>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-              )}
-            </section>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </section>
 
-            {/* Recent Transactions */}
-            <section className="mf-panel">
-              <div className="mf-panel-head">
-                <div>
-                  <h2>Giao dịch gần đây</h2>
-                  <p>6 giao dịch mới nhất trong {monthLabel}</p>
+              {/* Recent Transactions */}
+              <section className="mf-panel">
+                <div className="mf-panel-head">
+                  <div>
+                    <h2>Giao dịch gần đây</h2>
+                    <p>6 giao dịch mới nhất trong {monthLabel}</p>
+                  </div>
+                  <button
+                    type="button"
+                    className="mf-text-btn"
+                    onClick={() => setPage("transactions")}
+                  >
+                    Xem tất cả ({transactions.length}) <ArrowRight size={14} />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="mf-text-btn"
-                  onClick={() => setPage("transactions")}
-                >
-                  Xem tất cả ({transactions.length}) <ArrowRight size={14} />
-                </button>
-              </div>
-              {isInitialLoading ? (
-                <div className="mf-empty-state">
-                  <span className="mf-spinner" aria-hidden="true" />
-                  <b>Đang tải giao dịch…</b>
-                  <small>Đang đồng bộ dữ liệu thu chi từ máy chủ.</small>
-                </div>
-              ) : transactions.length === 0 ? (
-                <div className="mf-empty-state">
-                  <span className="mf-empty-icon">
-                    <Inbox size={26} />
-                  </span>
-                  <b>Chưa có giao dịch trong {monthLabel}</b>
-                  <small>Bật quyền đọc thông báo trên app Android hoặc bấm “Thêm GD”.</small>
-                </div>
-              ) : (
-                <div className="mf-tx-list">
-                  {transactions.slice(0, 6).map((item) => renderTxRow(item, false))}
-                </div>
-              )}
-            </section>
-          </>
+                {isInitialLoading ? (
+                  <div className="mf-empty-state">
+                    <span className="mf-spinner" aria-hidden="true" />
+                    <b>Đang tải giao dịch…</b>
+                    <small>Đang đồng bộ dữ liệu thu chi từ máy chủ.</small>
+                  </div>
+                ) : transactions.length === 0 ? (
+                  <div className="mf-empty-state">
+                    <span className="mf-empty-icon">
+                      <Inbox size={26} />
+                    </span>
+                    <b>Chưa có giao dịch trong {monthLabel}</b>
+                    <small>Bật quyền đọc thông báo trên app Android hoặc bấm “Thêm GD”.</small>
+                  </div>
+                ) : (
+                  <div className="mf-tx-list">
+                    {transactions.slice(0, 6).map((item) => renderTxRow(item, false))}
+                  </div>
+                )}
+              </section>
+            </>
           );
         })() : null}
 
@@ -3679,10 +3794,10 @@ export default function Home() {
                             style={
                               active
                                 ? {
-                                    background: getSoftBgForColor(newCategoryColor),
-                                    borderColor: newCategoryColor,
-                                    color: newCategoryColor,
-                                  }
+                                  background: getSoftBgForColor(newCategoryColor),
+                                  borderColor: newCategoryColor,
+                                  color: newCategoryColor,
+                                }
                                 : undefined
                             }
                             onClick={() => setNewCategoryIcon(opt.id)}
@@ -3827,9 +3942,9 @@ export default function Home() {
                                     style={
                                       active
                                         ? {
-                                            background: getSoftBgForColor(draft.color),
-                                            borderColor: draft.color,
-                                          }
+                                          background: getSoftBgForColor(draft.color),
+                                          borderColor: draft.color,
+                                        }
                                         : undefined
                                     }
                                     onClick={() =>
@@ -4670,23 +4785,92 @@ export default function Home() {
           </>
         ) : null}
 
-        {/* ==================== PAGE 8: LENDING & REPAYMENT TRACKER ==================== */}
-        {page === "lending" ? (
+        {/* ==================== PAGE 8: LENDING & BORROWING TRACKER (2-WAY) ==================== */}
+        {page === "lending" ? (() => {
+          const isPayable = lendingMode === "payable";
+          const activePeople = isPayable
+            ? (lendingReport?.debtPeople ?? [])
+            : (lendingReport?.people ?? []);
+          const activeOutstanding = isPayable
+            ? (lendingSummary.debtOutstanding ?? 0)
+            : lendingSummary.outstanding;
+          const activeOpenCount = isPayable
+            ? (lendingSummary.debtOpenCount ?? 0)
+            : lendingSummary.openCount;
+          const activeSettledCount = isPayable
+            ? (lendingSummary.debtSettledCount ?? 0)
+            : lendingSummary.settledCount;
+          const activeTotalPrincipal = isPayable
+            ? (lendingSummary.totalBorrowed ?? 0)
+            : lendingSummary.totalLent;
+          const activeTotalSettled = isPayable
+            ? (lendingSummary.totalPaidBack ?? 0)
+            : lendingSummary.totalRepaid;
+          const activePeopleCount = isPayable
+            ? (lendingSummary.debtPeopleCount ?? activePeople.length)
+            : lendingSummary.totalPeople;
+          const activeTxCount = isPayable
+            ? (lendingSummary.debtTransactionsCount ?? 0)
+            : lendingSummary.totalTransactions;
+          const activePct =
+            activeTotalPrincipal > 0
+              ? Math.min(100, Math.round((activeTotalSettled / activeTotalPrincipal) * 100))
+              : 0;
+          return (
           <>
+            <div className="mf-debt-mode-tabs" role="tablist" aria-label="Chiều vay và cho vay">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!isPayable}
+                className={!isPayable ? "active receivable" : ""}
+                onClick={() => {
+                  setLendingMode("receivable");
+                  setExpandedLendingKey("");
+                }}
+              >
+                <span>Cần thu (Cho vay / Ứng hộ)</span>
+                {lendingSummary.openCount > 0 ? (
+                  <em className="mf-debt-tab-badge receivable">{lendingSummary.openCount}</em>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isPayable}
+                className={isPayable ? "active payable" : ""}
+                onClick={() => {
+                  setLendingMode("payable");
+                  setExpandedLendingKey("");
+                }}
+              >
+                <span>Cần trả (Tôi đi vay)</span>
+                {(lendingSummary.debtOpenCount ?? 0) > 0 ? (
+                  <em className="mf-debt-tab-badge payable">{lendingSummary.debtOpenCount}</em>
+                ) : null}
+              </button>
+            </div>
+
             <section className="mf-summary-grid">
-              <article className="mf-balance-card">
+              <article className={`mf-balance-card ${isPayable ? "payable-hero" : ""}`}>
                 <div className="mf-balance-top">
-                  <span>CÒN PHẢI THU (TOÀN THỜI GIAN)</span>
+                  <span>
+                    {isPayable ? "CẦN TRẢ NỢ (TOÀN THỜI GIAN)" : "CÒN PHẢI THU (TOÀN THỜI GIAN)"}
+                  </span>
                   <span className="mf-period-tag">
-                    {lendingSummary.openCount > 0
-                      ? `${lendingSummary.openCount} chưa trả đủ`
-                      : "Đã thu đủ ✓"}
+                    {activeOpenCount > 0
+                      ? isPayable
+                        ? `${activeOpenCount} khoản chưa trả xong`
+                        : `${activeOpenCount} chưa trả đủ`
+                      : isPayable
+                        ? "Không còn nợ ✓"
+                        : "Đã thu đủ ✓"}
                   </span>
                 </div>
-                <strong>{showMoney(lendingSummary.outstanding)}</strong>
+                <strong>{showMoney(activeOutstanding)}</strong>
                 <div className="mf-balance-bottom">
                   <span className="mf-balance-foot">
-                    Tính cộng dồn xuyên tất cả các tháng · {lendingSummary.totalTransactions} giao dịch
+                    Tính cộng dồn xuyên tất cả các tháng · {activeTxCount} giao dịch
                   </span>
                   <div className="mf-lending-hero-btns">
                     <button
@@ -4696,11 +4880,14 @@ export default function Home() {
                         setTxModalState({
                           open: true,
                           editing: null,
-                          prefill: { direction: "transfer", transferKind: "lend" },
+                          prefill: {
+                            direction: "transfer",
+                            transferKind: isPayable ? "borrow" : "lend",
+                          },
                         })
                       }
                     >
-                      <Plus size={14} /> Ghi ứng hộ
+                      <Plus size={14} /> {isPayable ? "Ghi đi vay" : "Ghi ứng hộ"}
                     </button>
                     <button
                       type="button"
@@ -4709,11 +4896,14 @@ export default function Home() {
                         setTxModalState({
                           open: true,
                           editing: null,
-                          prefill: { direction: "transfer", transferKind: "repay" },
+                          prefill: {
+                            direction: "transfer",
+                            transferKind: isPayable ? "payback" : "repay",
+                          },
                         })
                       }
                     >
-                      <Check size={14} /> Ghi thu hoàn
+                      <Check size={14} /> {isPayable ? "Ghi trả nợ" : "Ghi thu hoàn"}
                     </button>
                   </div>
                 </div>
@@ -4721,27 +4911,29 @@ export default function Home() {
 
               <article className="mf-stat-card">
                 <div className="mf-stat-head">
-                  <span>Tổng đã ứng / cho vay</span>
-                  <span className="mf-stat-icon expense">
-                    <ArrowUpRight size={16} />
+                  <span>{isPayable ? "Tổng đã đi vay" : "Tổng đã ứng / cho vay"}</span>
+                  <span className={`mf-stat-icon ${isPayable ? "income" : "expense"}`}>
+                    {isPayable ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
                   </span>
                 </div>
-                <strong>{showMoney(lendingSummary.totalLent)}</strong>
-                <small>{lendingSummary.totalPeople} đối tượng đã ghi nhận</small>
+                <strong>{showMoney(activeTotalPrincipal)}</strong>
+                <small>{activePeopleCount} đối tượng đã ghi nhận</small>
               </article>
 
               <article className="mf-stat-card">
                 <div className="mf-stat-head">
-                  <span>Đã thu hoàn</span>
+                  <span>{isPayable ? "Đã trả nợ" : "Đã thu hoàn"}</span>
                   <span className="mf-stat-icon income">
-                    <ArrowDownLeft size={16} />
+                    <CheckCircle2 size={16} />
                   </span>
                 </div>
-                <strong className="income">{showMoney(lendingSummary.totalRepaid)}</strong>
+                <strong className="income">{showMoney(activeTotalSettled)}</strong>
                 <small>
-                  {lendingSummary.totalLent > 0
-                    ? `Đã thu lại ${Math.min(100, Math.round((lendingSummary.totalRepaid / lendingSummary.totalLent) * 100))}% · ${lendingSummary.settledCount} đã xong`
-                    : "Chưa có khoản ứng hộ"}
+                  {activeTotalPrincipal > 0
+                    ? `${isPayable ? "Đã trả" : "Đã thu lại"} ${activePct}% · ${activeSettledCount} đã xong`
+                    : isPayable
+                      ? "Chưa có khoản đi vay"
+                      : "Chưa có khoản ứng hộ"}
                 </small>
               </article>
             </section>
@@ -4749,22 +4941,35 @@ export default function Home() {
             <section className="mf-panel">
               <div className="mf-panel-head">
                 <div>
-                  <h2>Chi tiết theo từng người / đối tượng</h2>
+                  <h2>
+                    {isPayable
+                      ? "Chi tiết người bạn đang vay"
+                      : "Chi tiết theo từng người / đối tượng"}
+                  </h2>
                   <p>
-                    Bấm <b>Thu đủ</b> hoặc <b>Thu 1 phần</b> để ghi nhận tiền hoàn về ví mà không làm lệch
-                    Thu/Chi tháng.
+                    {isPayable ? (
+                      <>
+                        Bấm <b>Trả đủ</b> hoặc <b>Trả 1 phần</b> để trừ tiền từ ví trả nợ mà không làm
+                        đội Chi tiêu tháng.
+                      </>
+                    ) : (
+                      <>
+                        Bấm <b>Thu đủ</b> hoặc <b>Thu 1 phần</b> để ghi nhận tiền hoàn về ví mà không làm
+                        lệch Thu/Chi tháng.
+                      </>
+                    )}
                   </p>
                 </div>
                 {loadingLending ? <span className="mf-tag">Đang tải…</span> : null}
               </div>
 
               <div className="mf-lending-toolbar">
-                <div className="mf-filter-pills" role="tablist" aria-label="Lọc trạng thái ứng hộ">
+                <div className="mf-filter-pills" role="tablist" aria-label="Lọc trạng thái">
                   {(
                     [
-                      ["open", `Còn nợ (${lendingSummary.openCount})`],
-                      ["settled", `Đã trả đủ (${lendingSummary.settledCount})`],
-                      ["all", `Tất cả (${lendingReport?.people.length ?? 0})`],
+                      ["open", `${isPayable ? "Cần trả" : "Còn nợ"} (${activeOpenCount})`],
+                      ["settled", `${isPayable ? "Đã trả xong" : "Đã trả đủ"} (${activeSettledCount})`],
+                      ["all", `Tất cả (${activePeople.length})`],
                     ] as const
                   ).map(([key, label]) => (
                     <button
@@ -4788,8 +4993,7 @@ export default function Home() {
                       .replace(/đ/g, "d")
                       .trim();
                   const qFold = foldVi(lendingSearch);
-                  const allPeople = lendingReport?.people ?? [];
-                  const suggestions = allPeople
+                  const suggestions = activePeople
                     .filter((p) => !qFold || foldVi(p.name).includes(qFold))
                     .slice(0, 8);
                   return (
@@ -4798,7 +5002,7 @@ export default function Home() {
                       <input
                         type="text"
                         className="mf-lending-search"
-                        placeholder="Tìm tên người vay..."
+                        placeholder={isPayable ? "Tìm tên người cho vay..." : "Tìm tên người vay..."}
                         value={lendingSearch}
                         onFocus={() => setLendingSearchFocused(true)}
                         onBlur={() => {
@@ -4843,10 +5047,12 @@ export default function Home() {
                               <span className="mf-lending-suggest-name">{p.name}</span>
                               <em className={`mf-lending-suggest-meta ${p.status}`}>
                                 {p.status === "open"
-                                  ? `Nợ ${showCompact(p.remaining)}`
+                                  ? `${isPayable ? "Cần trả" : "Nợ"} ${showCompact(p.remaining)}`
                                   : p.status === "settled"
-                                    ? "Đã trả đủ ✓"
-                                    : `Thu dư ${showCompact(Math.abs(p.remaining))}`}
+                                    ? isPayable
+                                      ? "Đã trả xong ✓"
+                                      : "Đã trả đủ ✓"
+                                    : `${isPayable ? "Trả dư" : "Thu dư"} ${showCompact(Math.abs(p.remaining))}`}
                               </em>
                             </button>
                           ))}
@@ -4865,9 +5071,8 @@ export default function Home() {
                     .replace(/[\u0300-\u036f]/g, "")
                     .replace(/đ/g, "d")
                     .trim();
-                const allPeople = lendingReport?.people ?? [];
                 const q = foldVi(lendingSearch);
-                const visiblePeople = allPeople.filter((p) => {
+                const visiblePeople = activePeople.filter((p) => {
                   if (lendingFilter === "open" && p.status !== "open") return false;
                   if (lendingFilter === "settled" && p.status !== "settled") return false;
                   if (q && !foldVi(p.name).includes(q)) return false;
@@ -4878,20 +5083,24 @@ export default function Home() {
                   return (
                     <div className="mf-empty-compact">
                       <p>
-                        {allPeople.length === 0
-                          ? "Chưa có giao dịch Ứng hộ hoặc Thu nợ nào. Bấm “+ Ghi ứng hộ” ở trên để bắt đầu theo dõi."
+                        {activePeople.length === 0
+                          ? isPayable
+                            ? "Chưa có khoản đi vay nào. Bấm “+ Ghi đi vay” ở trên để ghi nhận tiền vay vào ví và theo dõi trả nợ."
+                            : "Chưa có giao dịch Ứng hộ hoặc Thu nợ nào. Bấm “+ Ghi ứng hộ” ở trên để bắt đầu theo dõi."
                           : lendingFilter === "open" && !q
-                            ? "Tuyệt vời! Hiện không có ai đang nợ — mọi khoản ứng hộ đều đã thu đủ ✓"
+                            ? isPayable
+                              ? "Tuyệt vời! Bạn đã trả hết mọi khoản vay — không còn khoản nợ nào ✓"
+                              : "Tuyệt vời! Hiện không có ai đang nợ — mọi khoản ứng hộ đều đã thu đủ ✓"
                             : "Không có đối tượng nào khớp bộ lọc hiện tại."}
                       </p>
-                      {lendingFilter === "open" && allPeople.length > 0 && !q ? (
+                      {lendingFilter === "open" && activePeople.length > 0 && !q ? (
                         <button
                           type="button"
                           className="mf-btn-soft sm"
                           style={{ marginTop: 8 }}
                           onClick={() => setLendingFilter("settled")}
                         >
-                          Xem lịch sử đã trả đủ ({lendingSummary.settledCount})
+                          Xem lịch sử {isPayable ? "đã trả xong" : "đã trả đủ"} ({activeSettledCount})
                         </button>
                       ) : null}
                     </div>
@@ -4910,8 +5119,8 @@ export default function Home() {
                       const expanded = expandedLendingKey === person.key;
                       return (
                         <article
-                          key={person.key}
-                          className={`mf-lending-card ${person.status}`}
+                          key={`${lendingMode}:${person.key}`}
+                          className={`mf-lending-card ${person.status} ${isPayable ? "is-payable" : ""}`}
                         >
                           <div className="mf-lending-card-top">
                             <button
@@ -4929,19 +5138,25 @@ export default function Home() {
                                   <b>{person.name}</b>
                                   <span className={`mf-lending-status ${person.status}`}>
                                     {person.status === "open" ? (
-                                      <>Còn nợ {showMoney(person.remaining)}</>
+                                      <>
+                                        {isPayable ? "Cần trả" : "Còn nợ"} {showMoney(person.remaining)}
+                                      </>
                                     ) : person.status === "settled" ? (
                                       <>
-                                        <CheckCircle2 size={13} /> Đã trả đủ
+                                        <CheckCircle2 size={13} />{" "}
+                                        {isPayable ? "Đã trả xong" : "Đã trả đủ"}
                                       </>
                                     ) : (
-                                      <>Thu dư {showMoney(Math.abs(person.remaining))}</>
+                                      <>
+                                        {isPayable ? "Trả dư" : "Thu dư"}{" "}
+                                        {showMoney(Math.abs(person.remaining))}
+                                      </>
                                     )}
                                   </span>
                                 </div>
                                 <small>
-                                  Đã ứng {showMoney(person.lent)} · Đã trả {showMoney(person.repaid)} ·{" "}
-                                  {person.count} giao dịch
+                                  {isPayable ? "Đã vay" : "Đã ứng"} {showMoney(person.lent)} · Đã trả{" "}
+                                  {showMoney(person.repaid)} · {person.count} giao dịch
                                 </small>
                               </div>
                             </button>
@@ -4958,17 +5173,21 @@ export default function Home() {
                                         editing: null,
                                         prefill: {
                                           direction: "transfer",
-                                          transferKind: "repay",
+                                          transferKind: isPayable ? "payback" : "repay",
                                           amount: person.remaining,
                                           counterpartyName: person.isUnnamed ? "" : person.name,
-                                          message: person.isUnnamed
-                                            ? "Thu hoàn tiền ứng hộ"
-                                            : `Thu hoàn từ ${person.name}`,
+                                          message: isPayable
+                                            ? person.isUnnamed
+                                              ? "Trả nợ đã vay"
+                                              : `Trả nợ cho ${person.name}`
+                                            : person.isUnnamed
+                                              ? "Thu hoàn tiền ứng hộ"
+                                              : `Thu hoàn từ ${person.name}`,
                                         },
                                       })
                                     }
                                   >
-                                    <Check size={14} /> Thu đủ
+                                    <Check size={14} /> {isPayable ? "Trả đủ" : "Thu đủ"}
                                   </button>
                                   <button
                                     type="button"
@@ -4979,16 +5198,20 @@ export default function Home() {
                                         editing: null,
                                         prefill: {
                                           direction: "transfer",
-                                          transferKind: "repay",
+                                          transferKind: isPayable ? "payback" : "repay",
                                           counterpartyName: person.isUnnamed ? "" : person.name,
-                                          message: person.isUnnamed
-                                            ? "Thu hoàn 1 phần ứng hộ"
-                                            : `Thu hoàn 1 phần từ ${person.name}`,
+                                          message: isPayable
+                                            ? person.isUnnamed
+                                              ? "Trả nợ 1 phần"
+                                              : `Trả nợ 1 phần cho ${person.name}`
+                                            : person.isUnnamed
+                                              ? "Thu hoàn 1 phần ứng hộ"
+                                              : `Thu hoàn 1 phần từ ${person.name}`,
                                         },
                                       })
                                     }
                                   >
-                                    Thu 1 phần
+                                    {isPayable ? "Trả 1 phần" : "Thu 1 phần"}
                                   </button>
                                 </>
                               ) : null}
@@ -5001,16 +5224,20 @@ export default function Home() {
                                     editing: null,
                                     prefill: {
                                       direction: "transfer",
-                                      transferKind: "lend",
+                                      transferKind: isPayable ? "borrow" : "lend",
                                       counterpartyName: person.isUnnamed ? "" : person.name,
-                                      message: person.isUnnamed
-                                        ? "Ứng hộ / Cho vay"
-                                        : `Ứng hộ cho ${person.name}`,
+                                      message: isPayable
+                                        ? person.isUnnamed
+                                          ? "Đi vay / Mượn tiền"
+                                          : `Vay thêm từ ${person.name}`
+                                        : person.isUnnamed
+                                          ? "Ứng hộ / Cho vay"
+                                          : `Ứng hộ cho ${person.name}`,
                                     },
                                   })
                                 }
                               >
-                                <Plus size={13} /> Ứng thêm
+                                <Plus size={13} /> {isPayable ? "Vay thêm" : "Ứng thêm"}
                               </button>
                               <button
                                 type="button"
@@ -5035,7 +5262,9 @@ export default function Home() {
                                       ? "#258750"
                                       : person.status === "overpaid"
                                         ? "#2563eb"
-                                        : "#d97706",
+                                        : isPayable
+                                          ? "#4f46e5"
+                                          : "#d97706",
                                 }}
                               />
                             </div>
@@ -5045,30 +5274,39 @@ export default function Home() {
                           {person.isUnnamed && person.status === "open" ? (
                             <p className="mf-lending-unnamed-hint">
                               Mẹo: Mở rộng danh sách bên dưới rồi bấm biểu tượng sửa (bút chì) để gắn tên
-                              người vay cho các giao dịch cũ.
+                              {isPayable ? " người cho vay" : " người vay"} cho các giao dịch cũ.
                             </p>
                           ) : null}
 
                           {expanded ? (
                             <div className="mf-lending-tx-list">
                               {person.transactions.map((tx) => {
-                                const isLend = tx.transferKind === "lend";
+                                const isOutflow =
+                                  tx.transferKind === "lend" || tx.transferKind === "payback";
+                                const tagLabel =
+                                  tx.transferKind === "lend"
+                                    ? "Ứng hộ"
+                                    : tx.transferKind === "repay"
+                                      ? "Thu hoàn"
+                                      : tx.transferKind === "borrow"
+                                        ? "Đi vay"
+                                        : "Trả nợ";
                                 return (
                                   <div className="mf-lending-tx-row" key={tx.sourceEventId}>
-                                    <span className={`mf-tag ${isLend ? "lend" : "repay"}`}>
-                                      {isLend ? "Ứng hộ" : "Thu hoàn"}
+                                    <span className={`mf-tag ${tx.transferKind}`}>
+                                      {tagLabel}
                                     </span>
                                     <div className="mf-lending-tx-mid">
-                                      <b>{tx.message || (isLend ? "Ứng hộ / Cho vay" : "Hoàn tiền / Thu nợ")}</b>
+                                      <b>{tx.message || tagLabel}</b>
                                       <small>
                                         {tx.source} · {dateFormat.format(new Date(tx.occurredAt))}
                                         {tx.note ? ` · ${tx.note}` : ""}
                                       </small>
                                     </div>
-                                    <strong className={isLend ? "expense" : "income"}>
+                                    <strong className={isOutflow ? "expense" : "income"}>
                                       {hideBalances
                                         ? "•••••• ₫"
-                                        : `${isLend ? "−" : "+"}${formatVnd(tx.amount)}`}
+                                        : `${isOutflow ? "−" : "+"}${formatVnd(tx.amount)}`}
                                     </strong>
                                     <div className="mf-row-actions">
                                       <button
@@ -5102,7 +5340,7 @@ export default function Home() {
                                         onClick={async () => {
                                           if (
                                             !window.confirm(
-                                              `Xóa giao dịch ${isLend ? "ứng hộ" : "thu hoàn"} (${formatVnd(tx.amount)})?`,
+                                              `Xóa giao dịch ${tagLabel.toLowerCase()} (${formatVnd(tx.amount)})?`,
                                             )
                                           ) {
                                             return;
@@ -5126,10 +5364,12 @@ export default function Home() {
                                 <button
                                   type="button"
                                   className="mf-btn-soft sm mf-lending-load-more"
-                                  disabled={loadingPersonKey === person.key}
-                                  onClick={() => void loadFullPersonLendingHistory(person.key)}
+                                  disabled={loadingPersonKey === `${lendingMode}:${person.key}`}
+                                  onClick={() =>
+                                    void loadFullPersonLendingHistory(person.key, lendingMode)
+                                  }
                                 >
-                                  {loadingPersonKey === person.key
+                                  {loadingPersonKey === `${lendingMode}:${person.key}`
                                     ? "Đang tải thêm…"
                                     : `Xem toàn bộ ${person.count} giao dịch của ${person.name}`}
                                 </button>
@@ -5144,7 +5384,8 @@ export default function Home() {
               })()}
             </section>
           </>
-        ) : null}
+          );
+        })() : null}
 
         {/* ==================== PAGE 7: YEARLY REPORT (12 MONTHS) ==================== */}
         {page === "yearly" ? (
@@ -5418,6 +5659,7 @@ export default function Home() {
           categories={categorySummary}
           accounts={accounts}
           counterpartyHints={counterpartyHints}
+          borrowingHints={borrowingHints}
           counterpartySuggestions={counterpartySuggestions}
           defaultMonth={activeMonth}
           defaultCategory={txModalState.defaultCategory}

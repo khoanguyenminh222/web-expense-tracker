@@ -4880,3 +4880,28 @@ button {
     flex-wrap: wrap;
   }
 }
+
+.mf-swap-row {
+  display: flex;
+  justify-content: center;
+  margin: -4px 0;
+}
+
+.mf-swap-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-muted);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.mf-swap-btn:hover {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+}

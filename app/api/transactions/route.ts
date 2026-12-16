@@ -204,6 +204,7 @@ export async function POST(request: NextRequest) {
         counterpartySource: toSource,
         amount,
         direction: "transfer" as const,
+        transferKind: "internal" as const,
         transferSide: "out" as const,
         transferPairId: pairEventId,
         category: "other",
@@ -221,6 +222,7 @@ export async function POST(request: NextRequest) {
         counterpartySource: source,
         amount,
         direction: "transfer" as const,
+        transferKind: "internal" as const,
         transferSide: "in" as const,
         transferPairId: sourceEventId,
         category: "other",
@@ -410,6 +412,171 @@ export async function PATCH(request: NextRequest) {
       ? await collection.findOne({ userId: user.id, sourceEventId: pairId })
       : null;
 
+    const toSource = typeof body.toSource === "string" ? body.toSource.trim().slice(0, 80) : "";
+    const effectiveDirection = (updates.direction ?? existing.direction) as string;
+    const effectiveTransferKind =
+      typeof body.transferKind === "string" &&
+      (body.transferKind === "internal" ||
+        body.transferKind === "lend" ||
+        body.transferKind === "repay" ||
+        body.transferKind === "borrow" ||
+        body.transferKind === "payback")
+        ? body.transferKind
+        : typeof existing.transferKind === "string"
+          ? existing.transferKind
+          : "internal";
+
+    const isInternalTwoWalletEdit =
+      effectiveDirection === "transfer" &&
+      effectiveTransferKind === "internal" &&
+      Boolean(toSource);
+
+    if (isInternalTwoWalletEdit) {
+      const fromSource =
+        typeof updates.source === "string" && updates.source
+          ? updates.source
+          : typeof existing.source === "string"
+            ? existing.source
+            : "";
+      if (!fromSource) {
+        return Response.json({ error: "Chọn ví gửi hợp lệ." }, { status: 400 });
+      }
+      if (fromSource.toLowerCase() === toSource.toLowerCase()) {
+        return Response.json(
+          { error: "Ví nguồn và ví đích không được trùng nhau." },
+          { status: 400 },
+        );
+      }
+
+      await Promise.all([
+        ensureAccountForSource(db, user.id, fromSource),
+        ensureAccountForSource(db, user.id, toSource),
+      ]);
+
+      const isAutoTransferMsg = (m: unknown): boolean => {
+        if (typeof m !== "string" || !m.trim()) return true;
+        return /^(?:chuyển sang|nhận từ)\s+/i.test(m.trim());
+      };
+
+      const nextAmount =
+        typeof updates.amount === "number" ? updates.amount : Number(existing.amount);
+      const nextOccurredAt =
+        updates.occurredAt instanceof Date
+          ? updates.occurredAt
+          : existing.occurredAt instanceof Date
+            ? existing.occurredAt
+            : new Date(existing.occurredAt as string);
+      const hasNoteUpdate = updates.note !== undefined;
+      const nextNote = hasNoteUpdate ? updates.note : existing.note;
+      const hasMsgUpdate = updates.message !== undefined;
+      const incomingMsg = hasMsgUpdate ? String(updates.message) : "";
+      const outMsg = hasMsgUpdate
+        ? isAutoTransferMsg(incomingMsg)
+          ? `Chuyển sang ${toSource}`
+          : incomingMsg
+        : isAutoTransferMsg(existing.message)
+          ? `Chuyển sang ${toSource}`
+          : String(existing.message);
+      const inMsg = hasMsgUpdate
+        ? isAutoTransferMsg(incomingMsg)
+          ? `Nhận từ ${fromSource}`
+          : incomingMsg
+        : isAutoTransferMsg(pairDoc?.message ?? existing.message)
+          ? `Nhận từ ${fromSource}`
+          : String(pairDoc?.message ?? existing.message);
+
+      if (pairDoc) {
+        const outDoc =
+          existing.transferSide === "in" && pairDoc.transferSide !== "in" ? pairDoc : existing;
+        const inDoc = outDoc._id.equals(existing._id) ? pairDoc : existing;
+        const now = new Date();
+        const outSet: Record<string, unknown> = {
+          direction: "transfer",
+          transferKind: "internal",
+          transferSide: "out",
+          category: "other",
+          source: fromSource,
+          counterpartySource: toSource,
+          amount: nextAmount,
+          occurredAt: nextOccurredAt,
+          message: outMsg,
+          updatedAt: now,
+        };
+        const inSet: Record<string, unknown> = {
+          direction: "transfer",
+          transferKind: "internal",
+          transferSide: "in",
+          category: "other",
+          source: toSource,
+          counterpartySource: fromSource,
+          amount: nextAmount,
+          occurredAt: nextOccurredAt,
+          message: inMsg,
+          updatedAt: now,
+        };
+        if (hasNoteUpdate) {
+          outSet.note = nextNote;
+          inSet.note = nextNote;
+        }
+        await Promise.all([
+          collection.updateOne(
+            { _id: outDoc._id },
+            { $set: outSet, $unset: { counterpartyName: "" } },
+          ),
+          collection.updateOne(
+            { _id: inDoc._id },
+            { $set: inSet, $unset: { counterpartyName: "" } },
+          ),
+        ]);
+        return Response.json({ ok: true, paired: true });
+      }
+
+      // Existing transaction was unpaired (single-leg or converted from expense/income/debt):
+      // convert existing to the "out" leg and create the paired "in" leg on toSource.
+      const newPairEventId = `pair_${new ObjectId().toHexString()}`;
+      const now = new Date();
+      const outSet: Record<string, unknown> = {
+        direction: "transfer",
+        transferKind: "internal",
+        transferSide: "out",
+        transferPairId: newPairEventId,
+        category: "other",
+        source: fromSource,
+        counterpartySource: toSource,
+        amount: nextAmount,
+        occurredAt: nextOccurredAt,
+        message: outMsg,
+        updatedAt: now,
+      };
+      if (hasNoteUpdate) outSet.note = nextNote;
+      const inDoc = {
+        sourceEventId: newPairEventId,
+        userId: user.id,
+        source: toSource,
+        counterpartySource: fromSource,
+        amount: nextAmount,
+        direction: "transfer" as const,
+        transferKind: "internal" as const,
+        transferSide: "in" as const,
+        transferPairId: String(existing.sourceEventId),
+        category: "other",
+        currency: "VND" as const,
+        occurredAt: nextOccurredAt,
+        message: inMsg,
+        ...(typeof nextNote === "string" && nextNote ? { note: nextNote } : {}),
+        isManual: true,
+        createdAt: now,
+      };
+      await Promise.all([
+        collection.updateOne(
+          { _id: existing._id },
+          { $set: outSet, $unset: { counterpartyName: "" } },
+        ),
+        collection.insertOne(inDoc),
+      ]);
+      return Response.json({ ok: true, paired: true });
+    }
+
     if (
       pairDoc &&
       typeof updates.source === "string" &&
@@ -426,6 +593,13 @@ export async function PATCH(request: NextRequest) {
       existing.direction === "transfer" &&
       updates.direction !== undefined &&
       updates.direction !== "transfer";
+
+    const switchingToDebtTransfer =
+      effectiveDirection === "transfer" &&
+      (effectiveTransferKind === "lend" ||
+        effectiveTransferKind === "repay" ||
+        effectiveTransferKind === "borrow" ||
+        effectiveTransferKind === "payback");
 
     // Preserve wallet direction when converting expense/income -> transfer via PATCH
     if (updates.direction === "transfer" && existing.direction !== "transfer") {
@@ -466,6 +640,19 @@ export async function PATCH(request: NextRequest) {
       delete updates.counterpartyName;
       unsetFields.counterpartyName = "";
       unsetFields.transferKind = "";
+    }
+
+    if (switchingToDebtTransfer && pairDoc) {
+      unsetFields.transferPairId = "";
+      unsetFields.counterpartySource = "";
+      await Promise.all([
+        collection.updateOne(
+          { _id: existing._id },
+          { $set: updates, $unset: unsetFields },
+        ),
+        collection.deleteOne({ _id: pairDoc._id }),
+      ]);
+      return Response.json({ ok: true, unpaired: true });
     }
 
     if (leavingTransfer && pairDoc) {

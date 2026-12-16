@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo, useState } from "react";
-import { Check, ClipboardPaste, X } from "lucide-react";
+import { ArrowUpDown, Check, ClipboardPaste, X } from "lucide-react";
 import { AccountPicker, type UserAccountOption } from "@/components/AccountPicker";
 import { CategoryIcon } from "@/components/CategoryIcon";
 import { getSoftBgForColor, type CategoryDirection } from "@/lib/finance";
@@ -182,6 +182,9 @@ export type EditableTransaction = {
   amount: number;
   direction: "income" | "expense" | "transfer";
   transferKind?: TransferKind;
+  transferSide?: "in" | "out";
+  counterpartySource?: string;
+  transferPairId?: string;
   counterpartyName?: string;
   category: string;
   occurredAt: string;
@@ -277,11 +280,33 @@ export function TransactionModal({
   const [amount, setAmount] = useState(
     editing ? String(editing.amount) : prefill?.amount ? String(prefill.amount) : "",
   );
-  const [source, setSource] = useState(
-    editing?.source ?? prefill?.source ?? defaultSource ?? accounts[0]?.name ?? "Tiền mặt",
-  );
+  const isEditingInternalTransfer =
+    editing?.direction === "transfer" &&
+    (!editing.transferKind || editing.transferKind === "internal");
+  const isEditingIncomingLeg =
+    isEditingInternalTransfer &&
+    editing?.transferSide === "in" &&
+    Boolean(editing?.counterpartySource);
+
+  const [source, setSource] = useState(() => {
+    if (isEditingIncomingLeg && editing?.counterpartySource) {
+      return editing.counterpartySource;
+    }
+    return editing?.source ?? prefill?.source ?? defaultSource ?? accounts[0]?.name ?? "Tiền mặt";
+  });
   const [toSource, setToSource] = useState(() => {
-    const startSrc = editing?.source ?? prefill?.source ?? defaultSource ?? accounts[0]?.name ?? "Tiền mặt";
+    if (isEditingIncomingLeg && editing?.source) {
+      return editing.source;
+    }
+    if (isEditingInternalTransfer && editing?.counterpartySource) {
+      return editing.counterpartySource;
+    }
+    const startSrc =
+      (isEditingIncomingLeg ? editing?.counterpartySource : editing?.source) ??
+      prefill?.source ??
+      defaultSource ??
+      accounts[0]?.name ??
+      "Tiền mặt";
     const other = accounts.find((a) => a.name.toLowerCase() !== startSrc.toLowerCase());
     return other?.name ?? "Tiền mặt";
   });
@@ -428,18 +453,25 @@ export function TransactionModal({
 
   const handleDirectionChange = (nextDir: "income" | "expense" | "transfer") => {
     setDirection(nextDir);
-    if (nextDir !== "transfer") {
-      const stillValid = categories.some(
-        (c) =>
-          c.id === category &&
-          ((c.direction ?? "expense") === nextDir || c.direction === "both"),
-      );
-      if (!stillValid) {
-        const fallback = categories.find(
-          (c) => (c.direction ?? "expense") === nextDir || c.direction === "both",
+    if (nextDir === "transfer") {
+      if (toSource.trim().toLowerCase() === source.trim().toLowerCase()) {
+        const other = accounts.find(
+          (a) => a.name.trim().toLowerCase() !== source.trim().toLowerCase(),
         );
-        setCategory(fallback?.id ?? (nextDir === "income" ? "salary" : "food"));
+        if (other) setToSource(other.name);
       }
+      return;
+    }
+    const stillValid = categories.some(
+      (c) =>
+        c.id === category &&
+        ((c.direction ?? "expense") === nextDir || c.direction === "both"),
+    );
+    if (!stillValid) {
+      const fallback = categories.find(
+        (c) => (c.direction ?? "expense") === nextDir || c.direction === "both",
+      );
+      setCategory(fallback?.id ?? (nextDir === "income" ? "salary" : "food"));
     }
   };
 
@@ -447,6 +479,50 @@ export function TransactionModal({
     const d = new Date();
     d.setDate(d.getDate() + deltaDays);
     setDateTime(toDateTimeLocalInput(d));
+  };
+
+  const handleSourceChange = (nextSource: string) => {
+    const prevSource = source;
+    setSource(nextSource);
+    if (
+      direction === "transfer" &&
+      transferKind === "internal" &&
+      nextSource.trim().toLowerCase() === toSource.trim().toLowerCase()
+    ) {
+      if (prevSource.trim().toLowerCase() !== nextSource.trim().toLowerCase()) {
+        setToSource(prevSource);
+      } else {
+        const other = accounts.find(
+          (a) => a.name.trim().toLowerCase() !== nextSource.trim().toLowerCase(),
+        );
+        if (other) setToSource(other.name);
+      }
+    }
+  };
+
+  const handleToSourceChange = (nextTo: string) => {
+    const prevTo = toSource;
+    setToSource(nextTo);
+    if (
+      direction === "transfer" &&
+      transferKind === "internal" &&
+      nextTo.trim().toLowerCase() === source.trim().toLowerCase()
+    ) {
+      if (prevTo.trim().toLowerCase() !== nextTo.trim().toLowerCase()) {
+        setSource(prevTo);
+      } else {
+        const other = accounts.find(
+          (a) => a.name.trim().toLowerCase() !== nextTo.trim().toLowerCase(),
+        );
+        if (other) setSource(other.name);
+      }
+    }
+  };
+
+  const handleSwapTransferSources = () => {
+    const prevFrom = source;
+    setSource(toSource);
+    setToSource(prevFrom);
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -460,7 +536,7 @@ export function TransactionModal({
       setError("Nhập nguồn tiền / ngân hàng.");
       return;
     }
-    if (!editing && direction === "transfer" && transferKind === "internal") {
+    if (direction === "transfer" && transferKind === "internal") {
       if (!toSource.trim()) {
         setError("Chọn ví / tài khoản đích nhận tiền.");
         return;
@@ -498,7 +574,7 @@ export function TransactionModal({
         sourceEventId: editing?.sourceEventId,
         source: source.trim(),
         toSource:
-          !editing && direction === "transfer" && transferKind === "internal"
+          direction === "transfer" && transferKind === "internal"
             ? toSource.trim()
             : undefined,
         amount: numericAmount,
@@ -662,9 +738,7 @@ export function TransactionModal({
                       ? "Cộng tiền vay vào ví nhưng không tính vào Thu nhập tháng, đồng thời theo dõi số nợ cần trả."
                       : transferKind === "payback"
                         ? "Trừ số dư ví trả nợ nhưng không tính vào Chi tiêu tháng, đồng thời trừ vào khoản nợ bạn đang thiếu."
-                        : editing
-                          ? "Chuyển nội bộ không tính vào tổng Thu nhập hay Chi tiêu tháng."
-                          : "Chọn ví gửi và ví nhận — hệ thống tự trừ ví gửi, cộng ví nhận và không tính trùng vào Thu/Chi tháng."}
+                        : "Chọn ví gửi và ví nhận — hệ thống tự cập nhật đồng thời cả hai ví và không tính trùng vào Thu/Chi tháng."}
               </p>
             </div>
           ) : null}
@@ -720,7 +794,7 @@ export function TransactionModal({
           <AccountPicker
             value={source}
             accounts={accounts}
-            onChange={setSource}
+            onChange={handleSourceChange}
             onCreateAccount={onCreateAccount}
             label={
               direction === "transfer"
@@ -732,21 +806,31 @@ export function TransactionModal({
                       ? "Vào ví nhận tiền vay"
                       : transferKind === "payback"
                         ? "Từ ví dùng để trả nợ"
-                        : !editing
-                          ? "Từ tài khoản / ví (gửi tiền)"
-                          : undefined
+                        : "Từ tài khoản / ví (gửi tiền)"
                 : undefined
             }
           />
 
-          {direction === "transfer" && transferKind === "internal" && !editing ? (
-            <AccountPicker
-              value={toSource}
-              accounts={accounts}
-              onChange={setToSource}
-              onCreateAccount={onCreateAccount}
-              label="Sang tài khoản / ví (nhận tiền)"
-            />
+          {direction === "transfer" && transferKind === "internal" ? (
+            <>
+              <div className="mf-swap-row">
+                <button
+                  type="button"
+                  className="mf-swap-btn"
+                  onClick={handleSwapTransferSources}
+                >
+                  <ArrowUpDown size={13} />
+                  Đảo chiều ví gửi ↔ nhận
+                </button>
+              </div>
+              <AccountPicker
+                value={toSource}
+                accounts={accounts}
+                onChange={handleToSourceChange}
+                onCreateAccount={onCreateAccount}
+                label="Sang tài khoản / ví (nhận tiền)"
+              />
+            </>
           ) : null}
 
           {direction === "transfer" && isDebtTransfer ? (

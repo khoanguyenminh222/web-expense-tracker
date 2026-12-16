@@ -1,7 +1,7 @@
 import "server-only";
 
 import { ObjectId, type Db } from "mongodb";
-import { inferAccountMeta, type AccountType } from "@/lib/sources";
+import { inferAccountMeta, PRESET_ACCOUNTS, type AccountType } from "@/lib/sources";
 
 export type UserAccountDoc = {
   _id: ObjectId;
@@ -71,6 +71,122 @@ export function inferTransferSideFromText(message?: string): "in" | "out" | null
   if (isOut && !isIn) return "out";
 
   return null;
+}
+
+const PHONE_OR_GAME_TOPUP_CUES = [
+  "nap dien thoai",
+  "nap tien dien thoai",
+  "nap tien vao dien thoai",
+  "nap the",
+  "nap data",
+  "nap game",
+  "cuoc dien thoai",
+];
+
+const MERCHANT_SPEND_CUES = [
+  "mua hang",
+  "don hang",
+  "hoa don",
+  "highlands",
+  "phuc long",
+  "starbucks",
+  "grab",
+  "be ",
+  "circle k",
+  "winmart",
+  "bach hoa",
+  "coffee",
+  "cafe",
+  "tra sua",
+  "tiem ",
+  "nha hang",
+  "sieu thi",
+];
+
+function containsToken(haystack: string, keyword: string): boolean {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, "i").test(haystack);
+}
+
+/**
+ * Detects when an auto-captured Bank <-> E-wallet notification (e.g. "MBBank -500.000 Nap tien vi MoMo"
+ * or "MoMo +500.000 Nap tien tu Vietcombank") is an internal transfer and identifies the other wallet,
+ * so the server can create both legs automatically even if only one app emitted a push notification.
+ */
+export function inferCounterpartyWalletFromMessage(
+  source: string,
+  direction: "income" | "expense" | "transfer",
+  message?: string,
+  explicitSide?: "in" | "out",
+): { counterpartySource: string; side: "in" | "out" } | null {
+  if (!message || !source) return null;
+  const norm = normalizeViText(message);
+  if (!norm) return null;
+  if (PHONE_OR_GAME_TOPUP_CUES.some((c) => norm.includes(c))) return null;
+
+  const srcMeta = inferAccountMeta(source);
+  const srcKey = toNameKey(source);
+
+  const hasExplicitWalletTopup =
+    norm.includes("nap tien") ||
+    norm.includes("nap vi") ||
+    norm.includes("da nap") ||
+    norm.includes("vao vi") ||
+    norm.includes("chuyen vao vi") ||
+    norm.includes("chuyen sang vi") ||
+    norm.includes("lien ket vi") ||
+    norm.includes("nap tu ");
+  const hasWithdrawCue =
+    norm.includes("rut tien") ||
+    norm.includes("rut ve") ||
+    norm.includes("chuyen ve tk") ||
+    norm.includes("chuyen ve tai khoan") ||
+    norm.includes("chuyen ve ngan hang");
+  const hasDirectWalletPhrase =
+    norm.includes("vi momo") ||
+    norm.includes("vi zalopay") ||
+    norm.includes("vi shopeepay") ||
+    norm.includes("vi vnpay") ||
+    norm.includes("vi viettel") ||
+    norm.includes("vi vnpt") ||
+    norm.includes("vi dien tu") ||
+    norm.includes("m_service") ||
+    norm.includes("mservice");
+
+  const hasMerchantCue = MERCHANT_SPEND_CUES.some((c) => norm.includes(c));
+  if (!hasExplicitWalletTopup && !hasWithdrawCue) {
+    if (!hasDirectWalletPhrase || hasMerchantCue) return null;
+  }
+
+  // Determine which preset types can be the counterparty:
+  // - Bank notification -> look for an E-wallet (e.g. MoMo, ZaloPay, ShopeePay, VNPay)
+  // - E-wallet notification -> look for a Bank (or another E-wallet)
+  const allowedTypes: AccountType[] =
+    srcMeta.type === "wallet" ? ["bank", "wallet"] : ["wallet"];
+
+  let matchedName: string | null = null;
+  for (const preset of PRESET_ACCOUNTS) {
+    if (!allowedTypes.includes(preset.type)) continue;
+    if (toNameKey(preset.name) === srcKey) continue;
+    const presetNorm = normalizeViText(preset.name);
+    const terms = [presetNorm, ...preset.aliases.filter((a) => a.length >= 3)];
+    if (terms.some((term) => containsToken(norm, term))) {
+      matchedName = preset.name;
+      break;
+    }
+  }
+  if (!matchedName) return null;
+
+  const side: "in" | "out" =
+    explicitSide ??
+    (direction === "income"
+      ? "in"
+      : direction === "expense"
+        ? "out"
+        : inferTransferSideFromText(message) ??
+          (srcMeta.type === "wallet" && hasExplicitWalletTopup && !hasWithdrawCue ? "in" : "out"));
+
+  return { counterpartySource: matchedName, side };
 }
 
 /**

@@ -1,4 +1,8 @@
-import { ensureAccountForSource, inferTransferSideFromText } from "@/lib/accounts";
+import {
+  ensureAccountForSource,
+  inferCounterpartyWalletFromMessage,
+  inferTransferSideFromText,
+} from "@/lib/accounts";
 import { getAuthenticatedUser, type AuthenticatedUser } from "@/lib/auth";
 import { ensureDefaultCategories } from "@/lib/categories";
 import { isExpenseCategory, isValidSourceEventId } from "@/lib/finance";
@@ -40,6 +44,10 @@ export async function POST(request: NextRequest) {
   const sourceEventId = typeof transaction.sourceEventId === "string" ? transaction.sourceEventId : "";
   const source = typeof transaction.source === "string" ? transaction.source.trim().slice(0, 80) : "";
   const toSource = typeof transaction.toSource === "string" ? transaction.toSource.trim().slice(0, 80) : "";
+  const explicitCounterpartySource =
+    typeof transaction.counterpartySource === "string"
+      ? transaction.counterpartySource.trim().slice(0, 80)
+      : "";
   const amount = transaction.amount;
   const rawDirection = String(transaction.direction);
   const transferKind: "internal" | "lend" | "repay" | "borrow" | "payback" | undefined =
@@ -52,14 +60,15 @@ export async function POST(request: NextRequest) {
       ? transaction.transferKind
       : undefined;
   const counterpartyName = sanitizeCounterpartyName(transaction.counterpartyName);
-  const isInternalTwoLeg =
-    rawDirection === "transfer" &&
-    (!transferKind || transferKind === "internal") &&
-    toSource.length >= 2;
   const occurredAt = transaction.occurredAt;
   const message = typeof transaction.message === "string" ? transaction.message.trim().slice(0, 500) : "";
   const note = typeof transaction.note === "string" ? transaction.note.trim().slice(0, 200) : "";
   const isManual = Boolean(transaction.isManual) || sourceEventId.startsWith("manual");
+  const isInternalTwoLeg =
+    isManual &&
+    rawDirection === "transfer" &&
+    (!transferKind || transferKind === "internal") &&
+    toSource.length >= 2;
   let category = isExpenseCategory(transaction.category) ? transaction.category : "other";
 
   if (
@@ -183,44 +192,194 @@ export async function POST(request: NextRequest) {
     }
 
     // 2. Auto-detect internal transfer between two of the user's own accounts/wallets
-    // (exact same amount, opposite direction, different source, within +-3 minutes).
+    // Handles:
+    //   (a) Absorbing a second real notification when an auto-synthesized counter-leg already exists (zero double-counting)
+    //   (b) Pairing two opposite-direction notifications (Bank out + MoMo in) within +-5 minutes
+    //   (c) Auto-creating BOTH legs when a single Bank/MoMo notification explicitly names the other wallet
     let matchedTransferId: string | undefined;
+    let matchedCounterpartySource: string | undefined;
     let transferSide: "in" | "out" | undefined;
-    if (!isManual && (direction === "income" || direction === "expense")) {
-      const opposite = direction === "income" ? "expense" : "income";
-      const windowMs = 3 * 60 * 1000;
-      const candidate = await collection.findOne({
-        userId: user.id,
-        amount: Number(amount),
-        direction: opposite,
-        source: { $ne: source },
-        occurredAt: {
-          $gte: new Date(occurredDate.getTime() - windowMs),
-          $lte: new Date(occurredDate.getTime() + windowMs),
-        },
-      });
-      if (candidate && typeof candidate.sourceEventId === "string") {
-        transferSide = direction === "income" ? "in" : "out";
-        const candidateSide = opposite === "income" ? "in" : "out";
-        direction = "transfer";
-        matchedTransferId = candidate.sourceEventId;
-        await collection.updateOne(
-          { _id: candidate._id },
-          {
-            $set: {
-              direction: "transfer",
-              transferSide: candidateSide,
-              transferPairId: sourceEventId,
+    let resolvedTransferKind = transferKind;
+    const isDebtKind =
+      transferKind === "lend" ||
+      transferKind === "repay" ||
+      transferKind === "borrow" ||
+      transferKind === "payback";
+
+    if (!isManual && !isDebtKind) {
+      const windowMs = 5 * 60 * 1000;
+      const timeRange = {
+        $gte: new Date(occurredDate.getTime() - windowMs),
+        $lte: new Date(occurredDate.getTime() + windowMs),
+      };
+
+      const explicitSide: "in" | "out" | undefined =
+        transaction.transferSide === "in" || transaction.transferSide === "out"
+          ? transaction.transferSide
+          : undefined;
+      const expectedSide: "in" | "out" | undefined =
+        explicitSide ??
+        (direction === "income"
+          ? "in"
+          : direction === "expense"
+            ? "out"
+            : inferTransferSideFromText(message) ?? undefined);
+
+      // 2a. If an auto-synthesized counterpart leg ALREADY exists for this exact wallet/side/amount,
+      // absorb this incoming real notification into it so the wallet is NEVER credited/debited twice!
+      if (expectedSide) {
+        const synthesizedMatch = await collection.findOne({
+          userId: user.id,
+          source,
+          amount: Number(amount),
+          direction: "transfer",
+          transferSide: expectedSide,
+          autoPairedCounterpart: true,
+          occurredAt: timeRange,
+        });
+        if (synthesizedMatch) {
+          const enrichSet: Record<string, unknown> = {
+            autoPairedCounterpart: false,
+            updatedAt: new Date(),
+          };
+          if (message) enrichSet.message = message;
+          await collection.updateOne({ _id: synthesizedMatch._id }, { $set: enrichSet });
+          return Response.json(
+            { ok: true, duplicate: true, autoTransfer: true, absorbedCounterpart: true },
+            { status: 200 },
+          );
+        }
+      }
+
+      // Determine if the other wallet is already known (from Android listener or from notification message)
+      let knownOtherWallet =
+        (expectedSide === "in" ? explicitCounterpartySource || toSource : toSource || explicitCounterpartySource) ||
+        "";
+      let knownSide = expectedSide;
+      if (!knownOtherWallet || knownOtherWallet.toLowerCase() === source.toLowerCase()) {
+        const inferred = inferCounterpartyWalletFromMessage(source, direction, message, expectedSide);
+        if (inferred && inferred.counterpartySource.toLowerCase() !== source.toLowerCase()) {
+          knownOtherWallet = inferred.counterpartySource;
+          knownSide = inferred.side;
+        }
+      }
+
+      // 2b. Check if an opposite-direction unpaired transaction already arrived from the other wallet
+      const oppositeDir = knownSide === "in" ? "expense" : knownSide === "out" ? "income" : null;
+      if (oppositeDir && knownSide) {
+        const candidateQuery: Record<string, unknown> = {
+          userId: user.id,
+          amount: Number(amount),
+          direction: oppositeDir,
+          source: knownOtherWallet ? knownOtherWallet : { $ne: source },
+          occurredAt: timeRange,
+        };
+        let candidate = await collection.findOne(candidateQuery);
+        if (!candidate && knownOtherWallet) {
+          // Fallback: any other wallet with exact same amount & opposite direction within +-5 min
+          candidate = await collection.findOne({
+            userId: user.id,
+            amount: Number(amount),
+            direction: oppositeDir,
+            source: { $ne: source },
+            occurredAt: timeRange,
+          });
+        }
+        if (candidate && typeof candidate.sourceEventId === "string" && typeof candidate.source === "string") {
+          transferSide = knownSide;
+          const candidateSide: "in" | "out" = knownSide === "in" ? "out" : "in";
+          direction = "transfer";
+          resolvedTransferKind = "internal";
+          matchedTransferId = candidate.sourceEventId;
+          matchedCounterpartySource = candidate.source;
+          await collection.updateOne(
+            { _id: candidate._id },
+            {
+              $set: {
+                direction: "transfer",
+                transferKind: "internal",
+                transferSide: candidateSide,
+                transferPairId: sourceEventId,
+                counterpartySource: source,
+                updatedAt: new Date(),
+              },
             },
-          },
+          );
+        }
+      }
+
+      // 2c. No opposite leg exists yet, BUT we clearly know BOTH wallets (e.g. MBBank -> MoMo top-up).
+      // Auto-create BOTH out & in legs immediately so both wallet balances stay 100% accurate even when
+      // the second app does not send a notification (and tag the synthesized leg so Step 2a absorbs it if it does!).
+      if (!matchedTransferId && knownOtherWallet && knownOtherWallet.toLowerCase() !== source.toLowerCase() && knownSide) {
+        await ensureAccountForSource(db, user.id, knownOtherWallet);
+        const pairEventId = `${sourceEventId}_pair`.slice(0, 100);
+        const counterSide: "in" | "out" = knownSide === "out" ? "in" : "out";
+        const primaryMsg =
+          message || (knownSide === "out" ? `Chuyển sang ${knownOtherWallet}` : `Nhận từ ${knownOtherWallet}`);
+        const counterMsg =
+          counterSide === "in" ? `Nhận từ ${source}` : `Chuyển sang ${source}`;
+        const now = new Date();
+        const [primaryRes] = await Promise.all([
+          collection.updateOne(
+            { userId: user.id, sourceEventId },
+            {
+              $setOnInsert: {
+                sourceEventId,
+                userId: user.id,
+                source,
+                counterpartySource: knownOtherWallet,
+                amount: Number(amount),
+                direction: "transfer",
+                transferKind: "internal",
+                transferSide: knownSide,
+                transferPairId: pairEventId,
+                category: "other",
+                currency: "VND",
+                occurredAt: occurredDate,
+                message: primaryMsg,
+                ...(note ? { note } : {}),
+                createdAt: now,
+              },
+            },
+            { upsert: true },
+          ),
+          collection.updateOne(
+            { userId: user.id, sourceEventId: pairEventId },
+            {
+              $setOnInsert: {
+                sourceEventId: pairEventId,
+                userId: user.id,
+                source: knownOtherWallet,
+                counterpartySource: source,
+                amount: Number(amount),
+                direction: "transfer",
+                transferKind: "internal",
+                transferSide: counterSide,
+                transferPairId: sourceEventId,
+                autoPairedCounterpart: true,
+                category: "other",
+                currency: "VND",
+                occurredAt: occurredDate,
+                message: counterMsg,
+                ...(note ? { note } : {}),
+                createdAt: now,
+              },
+            },
+            { upsert: true },
+          ),
+        ]);
+        return Response.json(
+          { ok: true, duplicate: primaryRes.upsertedCount === 0, paired: true, autoTransfer: true },
+          { status: 200 },
         );
       }
     }
 
     if (direction === "transfer" && !transferSide) {
-      if (transferKind === "lend" || transferKind === "payback") {
+      if (resolvedTransferKind === "lend" || resolvedTransferKind === "payback") {
         transferSide = "out";
-      } else if (transferKind === "repay" || transferKind === "borrow") {
+      } else if (resolvedTransferKind === "repay" || resolvedTransferKind === "borrow") {
         transferSide = "in";
       } else {
         transferSide =
@@ -232,21 +391,21 @@ export async function POST(request: NextRequest) {
 
     const finalMessage =
       message ||
-      (transferKind === "lend"
+      (resolvedTransferKind === "lend"
         ? "Ứng hộ / Cho vay"
-        : transferKind === "repay"
+        : resolvedTransferKind === "repay"
           ? "Hoàn tiền / Thu nợ"
-          : transferKind === "borrow"
+          : resolvedTransferKind === "borrow"
             ? "Đi vay / Mượn tiền"
-            : transferKind === "payback"
+            : resolvedTransferKind === "payback"
               ? "Trả nợ đã vay"
               : "");
 
     const isDebtTransfer =
-      transferKind === "lend" ||
-      transferKind === "repay" ||
-      transferKind === "borrow" ||
-      transferKind === "payback";
+      resolvedTransferKind === "lend" ||
+      resolvedTransferKind === "repay" ||
+      resolvedTransferKind === "borrow" ||
+      resolvedTransferKind === "payback";
 
     const result = await collection.updateOne(
       { userId: user.id, sourceEventId },
@@ -264,8 +423,11 @@ export async function POST(request: NextRequest) {
           ...(note ? { note } : {}),
           ...(isManual ? { isManual: true } : {}),
           ...(matchedTransferId ? { transferPairId: matchedTransferId } : {}),
+          ...(matchedCounterpartySource ? { counterpartySource: matchedCounterpartySource } : {}),
           ...(transferSide ? { transferSide } : {}),
-          ...(direction === "transfer" && transferKind ? { transferKind } : {}),
+          ...(direction === "transfer" && resolvedTransferKind
+            ? { transferKind: resolvedTransferKind }
+            : {}),
           ...(direction === "transfer" && isDebtTransfer && counterpartyName
             ? { counterpartyName }
             : {}),

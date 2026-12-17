@@ -4905,3 +4905,105 @@ button {
   background: var(--primary-soft);
   border-color: var(--primary);
 }
+
+/* Holding (Cầm hộ) & Exclude (Không tính Thu/Chi) & Split UI */
+.mf-type-switch button.active.hold {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #fff;
+}
+
+.mf-type-switch button.active.exclude {
+  background: #475569;
+  border-color: #475569;
+  color: #fff;
+}
+
+.mf-tag.hold,
+.mf-tag.hold_in,
+.mf-tag.hold_out {
+  background: #e6f6f7;
+  color: #0f766e;
+}
+
+.mf-tag.hold_keep {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.mf-type-switch button.active.hold-keep {
+  background: #047857;
+  color: #ffffff;
+  border-color: #047857;
+}
+
+.mf-tag.exclude {
+  background: #eef1f0;
+  color: #4b5d54;
+}
+
+.mf-alert-banner.holding {
+  background: #edf9f8;
+  border-color: #b7e4e0;
+  color: #0f5d57;
+}
+
+.mf-debt-mode-tabs.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.mf-debt-mode-tabs button.active.holding {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #fff;
+}
+
+.mf-debt-tab-badge.holding {
+  background: rgba(15, 118, 110, 0.14);
+  color: #0f766e;
+}
+
+.mf-debt-mode-tabs button.active .mf-debt-tab-badge.holding {
+  background: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+
+.mf-balance-card.holding-hero {
+  background: linear-gradient(135deg, #115e59, #0f766e);
+}
+
+.mf-split-wrap {
+  display: grid;
+  gap: 8px;
+}
+
+.mf-split-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px dashed #9cc8b0;
+  background: #f5fbf7;
+}
+
+.mf-split-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}
+
+.mf-split-summary b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 640px) {
+  .mf-debt-mode-tabs.three {
+    grid-template-columns: 1fr;
+  }
+}
+

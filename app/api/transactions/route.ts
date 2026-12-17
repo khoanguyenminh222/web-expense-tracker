@@ -127,6 +127,10 @@ export async function POST(request: NextRequest) {
       body.transferKind === "repay" ||
       body.transferKind === "borrow" ||
       body.transferKind === "payback" ||
+      body.transferKind === "hold_in" ||
+      body.transferKind === "hold_out" ||
+      body.transferKind === "hold_keep" ||
+      body.transferKind === "exclude" ||
       body.transferKind === "internal"
         ? body.transferKind
         : undefined;
@@ -189,10 +193,7 @@ export async function POST(request: NextRequest) {
     // record BOTH legs (out from source, in to toSource) so both wallet balances update accurately!
     if (
       direction === "transfer" &&
-      transferKind !== "lend" &&
-      transferKind !== "repay" &&
-      transferKind !== "borrow" &&
-      transferKind !== "payback" &&
+      (!transferKind || transferKind === "internal") &&
       toSource &&
       toSource.toLowerCase() !== source.toLowerCase()
     ) {
@@ -250,20 +251,25 @@ export async function POST(request: NextRequest) {
 
     const singleTransferSide =
       direction === "transfer"
-        ? transferKind === "lend" || transferKind === "payback"
-          ? "out"
-          : transferKind === "repay" || transferKind === "borrow"
-            ? "in"
-            : body.transferSide === "in" || body.transferSide === "out"
-              ? body.transferSide
-              : inferTransferSideFromText(message) ?? "out"
+        ? transferKind === "hold_keep"
+          ? undefined
+          : transferKind === "lend" || transferKind === "payback" || transferKind === "hold_out"
+            ? "out"
+            : transferKind === "repay" || transferKind === "borrow" || transferKind === "hold_in"
+              ? "in"
+              : body.transferSide === "in" || body.transferSide === "out"
+                ? body.transferSide
+                : inferTransferSideFromText(message) ?? "out"
         : undefined;
 
-    const isDebtTransfer =
+    const isTrackedCounterpartyTransfer =
       transferKind === "lend" ||
       transferKind === "repay" ||
       transferKind === "borrow" ||
-      transferKind === "payback";
+      transferKind === "payback" ||
+      transferKind === "hold_in" ||
+      transferKind === "hold_out" ||
+      transferKind === "hold_keep";
 
     const doc = {
       sourceEventId,
@@ -273,7 +279,7 @@ export async function POST(request: NextRequest) {
       direction,
       ...(singleTransferSide ? { transferSide: singleTransferSide } : {}),
       ...(direction === "transfer" && transferKind ? { transferKind } : {}),
-      ...(direction === "transfer" && isDebtTransfer && counterpartyName
+      ...(direction === "transfer" && isTrackedCounterpartyTransfer && counterpartyName
         ? { counterpartyName }
         : {}),
       category,
@@ -420,7 +426,11 @@ export async function PATCH(request: NextRequest) {
         body.transferKind === "lend" ||
         body.transferKind === "repay" ||
         body.transferKind === "borrow" ||
-        body.transferKind === "payback")
+        body.transferKind === "payback" ||
+        body.transferKind === "hold_in" ||
+        body.transferKind === "hold_out" ||
+        body.transferKind === "hold_keep" ||
+        body.transferKind === "exclude")
         ? body.transferKind
         : typeof existing.transferKind === "string"
           ? existing.transferKind
@@ -594,12 +604,15 @@ export async function PATCH(request: NextRequest) {
       updates.direction !== undefined &&
       updates.direction !== "transfer";
 
-    const switchingToDebtTransfer =
+    const switchingToSingleWalletTransfer =
       effectiveDirection === "transfer" &&
       (effectiveTransferKind === "lend" ||
         effectiveTransferKind === "repay" ||
         effectiveTransferKind === "borrow" ||
-        effectiveTransferKind === "payback");
+        effectiveTransferKind === "payback" ||
+        effectiveTransferKind === "hold_in" ||
+        effectiveTransferKind === "hold_out" ||
+        effectiveTransferKind === "exclude");
 
     // Preserve wallet direction when converting expense/income -> transfer via PATCH
     if (updates.direction === "transfer" && existing.direction !== "transfer") {
@@ -622,14 +635,29 @@ export async function PATCH(request: NextRequest) {
         body.transferKind === "lend" ||
         body.transferKind === "repay" ||
         body.transferKind === "borrow" ||
-        body.transferKind === "payback"
+        body.transferKind === "payback" ||
+        body.transferKind === "hold_in" ||
+        body.transferKind === "hold_out" ||
+        body.transferKind === "hold_keep" ||
+        body.transferKind === "exclude"
       ) {
         updates.transferKind = body.transferKind;
-        if (body.transferKind === "lend" || body.transferKind === "payback") {
+        if (body.transferKind === "hold_keep") {
+          delete updates.transferSide;
+          unsetFields.transferSide = "";
+        } else if (
+          body.transferKind === "lend" ||
+          body.transferKind === "payback" ||
+          body.transferKind === "hold_out"
+        ) {
           updates.transferSide = "out";
-        } else if (body.transferKind === "repay" || body.transferKind === "borrow") {
+        } else if (
+          body.transferKind === "repay" ||
+          body.transferKind === "borrow" ||
+          body.transferKind === "hold_in"
+        ) {
           updates.transferSide = "in";
-        } else if (body.transferKind === "internal") {
+        } else if (body.transferKind === "internal" || body.transferKind === "exclude") {
           delete updates.counterpartyName;
           unsetFields.counterpartyName = "";
         }
@@ -642,7 +670,7 @@ export async function PATCH(request: NextRequest) {
       unsetFields.transferKind = "";
     }
 
-    if (switchingToDebtTransfer && pairDoc) {
+    if (switchingToSingleWalletTransfer && pairDoc) {
       unsetFields.transferPairId = "";
       unsetFields.counterpartySource = "";
       await Promise.all([

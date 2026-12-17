@@ -13,7 +13,12 @@ export async function GET(request: NextRequest) {
     if (personKey) {
       const limitParam = Number(request.nextUrl.searchParams.get("limit") ?? 200);
       const rawSide = request.nextUrl.searchParams.get("side") ?? request.nextUrl.searchParams.get("mode");
-      const side: DebtSide = rawSide === "borrow" || rawSide === "payable" ? "borrow" : "lend";
+      const side: DebtSide =
+        rawSide === "borrow" || rawSide === "payable"
+          ? "borrow"
+          : rawSide === "hold" || rawSide === "holding"
+            ? "hold"
+            : "lend";
       const transactions = await fetchPersonLendingTransactions(
         db,
         user.id,

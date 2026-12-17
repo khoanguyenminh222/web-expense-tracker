@@ -68,6 +68,10 @@ export async function GET(request: NextRequest) {
         if (transferKind === "repay") return "Hoàn tiền / Thu nợ";
         if (transferKind === "borrow") return "Đi vay / Mượn tiền";
         if (transferKind === "payback") return "Trả nợ đã vay";
+        if (transferKind === "hold_in") return "Nhận cầm hộ / Rút hộ";
+        if (transferKind === "hold_out") return "Giao lại / Chuyển hộ";
+        if (transferKind === "hold_keep") return "Giữ lại tiền cầm hộ (không trừ ví)";
+        if (transferKind === "exclude") return "Không tính Thu/Chi";
         return "Chuyển nội bộ";
       }
       return "Tiền ra";

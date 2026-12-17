@@ -50,12 +50,26 @@ export async function POST(request: NextRequest) {
       : "";
   const amount = transaction.amount;
   const rawDirection = String(transaction.direction);
-  const transferKind: "internal" | "lend" | "repay" | "borrow" | "payback" | undefined =
+  const transferKind:
+    | "internal"
+    | "lend"
+    | "repay"
+    | "borrow"
+    | "payback"
+    | "hold_in"
+    | "hold_out"
+    | "hold_keep"
+    | "exclude"
+    | undefined =
     rawDirection === "transfer" &&
     (transaction.transferKind === "lend" ||
       transaction.transferKind === "repay" ||
       transaction.transferKind === "borrow" ||
       transaction.transferKind === "payback" ||
+      transaction.transferKind === "hold_in" ||
+      transaction.transferKind === "hold_out" ||
+      transaction.transferKind === "hold_keep" ||
+      transaction.transferKind === "exclude" ||
       transaction.transferKind === "internal")
       ? transaction.transferKind
       : undefined;
@@ -200,13 +214,16 @@ export async function POST(request: NextRequest) {
     let matchedCounterpartySource: string | undefined;
     let transferSide: "in" | "out" | undefined;
     let resolvedTransferKind = transferKind;
-    const isDebtKind =
+    const isSingleWalletSpecialKind =
       transferKind === "lend" ||
       transferKind === "repay" ||
       transferKind === "borrow" ||
-      transferKind === "payback";
+      transferKind === "payback" ||
+      transferKind === "hold_in" ||
+      transferKind === "hold_out" ||
+      transferKind === "exclude";
 
-    if (!isManual && !isDebtKind) {
+    if (!isManual && !isSingleWalletSpecialKind) {
       const windowMs = 5 * 60 * 1000;
       const timeRange = {
         $gte: new Date(occurredDate.getTime() - windowMs),
@@ -377,10 +394,20 @@ export async function POST(request: NextRequest) {
     }
 
     if (direction === "transfer" && !transferSide) {
-      if (resolvedTransferKind === "lend" || resolvedTransferKind === "payback") {
+      if (
+        resolvedTransferKind === "lend" ||
+        resolvedTransferKind === "payback" ||
+        resolvedTransferKind === "hold_out"
+      ) {
         transferSide = "out";
-      } else if (resolvedTransferKind === "repay" || resolvedTransferKind === "borrow") {
+      } else if (
+        resolvedTransferKind === "repay" ||
+        resolvedTransferKind === "borrow" ||
+        resolvedTransferKind === "hold_in"
+      ) {
         transferSide = "in";
+      } else if (resolvedTransferKind === "hold_keep") {
+        transferSide = undefined;
       } else {
         transferSide =
           transaction.transferSide === "in" || transaction.transferSide === "out"
@@ -399,13 +426,24 @@ export async function POST(request: NextRequest) {
             ? "Đi vay / Mượn tiền"
             : resolvedTransferKind === "payback"
               ? "Trả nợ đã vay"
-              : "");
+              : resolvedTransferKind === "hold_in"
+                ? "Nhận cầm hộ / Rút hộ"
+                : resolvedTransferKind === "hold_out"
+                  ? "Giao lại / Chuyển hộ"
+                  : resolvedTransferKind === "hold_keep"
+                    ? "Giữ lại phần dư (cầm hộ)"
+                    : resolvedTransferKind === "exclude"
+                      ? "Không tính Thu/Chi"
+                      : "");
 
-    const isDebtTransfer =
+    const isTrackedCounterpartyKind =
       resolvedTransferKind === "lend" ||
       resolvedTransferKind === "repay" ||
       resolvedTransferKind === "borrow" ||
-      resolvedTransferKind === "payback";
+      resolvedTransferKind === "payback" ||
+      resolvedTransferKind === "hold_in" ||
+      resolvedTransferKind === "hold_out" ||
+      resolvedTransferKind === "hold_keep";
 
     const result = await collection.updateOne(
       { userId: user.id, sourceEventId },
@@ -428,7 +466,7 @@ export async function POST(request: NextRequest) {
           ...(direction === "transfer" && resolvedTransferKind
             ? { transferKind: resolvedTransferKind }
             : {}),
-          ...(direction === "transfer" && isDebtTransfer && counterpartyName
+          ...(direction === "transfer" && isTrackedCounterpartyKind && counterpartyName
             ? { counterpartyName }
             : {}),
           createdAt: new Date(),

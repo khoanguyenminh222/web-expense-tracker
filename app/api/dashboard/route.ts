@@ -325,6 +325,8 @@ export async function GET(request: NextRequest) {
     let repaidTotal = 0;
     let borrowedTotal = 0;
     let paidBackTotal = 0;
+    let heldTotal = 0;
+    let disbursedTotal = 0;
     const seenTransferIds = new Set<string>();
     for (const row of monthRows) {
       if (row.direction !== "transfer") continue;
@@ -343,6 +345,17 @@ export async function GET(request: NextRequest) {
       }
       if (row.transferKind === "payback") {
         paidBackTotal += amt;
+        continue;
+      }
+      if (row.transferKind === "hold_in") {
+        heldTotal += amt;
+        continue;
+      }
+      if (row.transferKind === "hold_out") {
+        disbursedTotal += amt;
+        continue;
+      }
+      if (row.transferKind === "hold_keep" || row.transferKind === "exclude") {
         continue;
       }
       const evId = typeof row.sourceEventId === "string" ? row.sourceEventId : "";
@@ -407,6 +420,8 @@ export async function GET(request: NextRequest) {
         repaidTotal,
         borrowedTotal,
         paidBackTotal,
+        heldTotal,
+        disbursedTotal,
       },
       prevSummary: {
         month: shiftMonth(month, -1),
@@ -465,8 +480,10 @@ export async function GET(request: NextRequest) {
       rulesCount,
       lendingSummary: lendingReport.summary,
       borrowingSummary: lendingReport.borrowingSummary,
+      holdingSummary: lendingReport.holdingSummary,
       counterpartyHints: lendingReport.counterpartyHints,
       borrowingHints: lendingReport.borrowingHints,
+      holdingHints: lendingReport.holdingHints,
       counterpartySuggestions: lendingReport.counterpartySuggestions,
       recurring: recurringDocs.map((doc) => ({
         id: doc._id.toHexString(),

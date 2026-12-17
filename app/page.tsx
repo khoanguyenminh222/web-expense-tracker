@@ -63,6 +63,7 @@ import {
   isDebtTransferKind,
   type CounterpartyHintOption,
   type EditableTransaction,
+  type SplitTransactionPayload,
   type TransactionPrefill,
   type TransferKind,
 } from "@/components/TransactionModal";
@@ -152,13 +153,22 @@ type LendingOverviewStats = {
   debtOverpaidCount?: number;
   debtPeopleCount?: number;
   debtTransactionsCount?: number;
+  totalHeld?: number;
+  totalDisbursed?: number;
+  totalHeldKept?: number;
+  holdingOutstanding?: number;
+  holdingOpenCount?: number;
+  holdingSettledCount?: number;
+  holdingOverpaidCount?: number;
+  holdingPeopleCount?: number;
+  holdingTransactionsCount?: number;
 };
 
 type LendingTransactionItem = {
   sourceEventId: string;
   source: string;
   amount: number;
-  transferKind: "lend" | "repay" | "borrow" | "payback";
+  transferKind: "lend" | "repay" | "borrow" | "payback" | "hold_in" | "hold_out" | "hold_keep";
   counterpartyName?: string;
   occurredAt: string;
   message?: string;
@@ -172,6 +182,22 @@ type LendingPersonSummary = {
   isUnnamed: boolean;
   lent: number;
   repaid: number;
+  kept?: number;
+  remaining: number;
+  status: "open" | "settled" | "overpaid";
+  count: number;
+  lastActivityAt: string;
+  hasMoreTransactions?: boolean;
+  transactions: LendingTransactionItem[];
+};
+
+type HoldingPersonSummary = {
+  key: string;
+  name: string;
+  isUnnamed: boolean;
+  held: number;
+  disbursed: number;
+  kept?: number;
   remaining: number;
   status: "open" | "settled" | "overpaid";
   count: number;
@@ -184,8 +210,10 @@ type LendingReportData = {
   summary: LendingOverviewStats;
   people: LendingPersonSummary[];
   debtPeople?: LendingPersonSummary[];
+  holdingPeople?: HoldingPersonSummary[];
   counterpartyHints?: CounterpartyHintOption[];
   borrowingHints?: CounterpartyHintOption[];
+  holdingHints?: CounterpartyHintOption[];
   counterpartySuggestions: string[];
 };
 
@@ -263,6 +291,7 @@ type DashboardData = {
   lendingSummary?: LendingOverviewStats;
   counterpartyHints?: CounterpartyHintOption[];
   borrowingHints?: CounterpartyHintOption[];
+  holdingHints?: CounterpartyHintOption[];
   counterpartySuggestions?: string[];
   recurring?: RecurringItem[];
   transactions: Transaction[];
@@ -474,14 +503,23 @@ export default function Home() {
     debtOverpaidCount: 0,
     debtPeopleCount: 0,
     debtTransactionsCount: 0,
+    totalHeld: 0,
+    totalDisbursed: 0,
+    holdingOutstanding: 0,
+    holdingOpenCount: 0,
+    holdingSettledCount: 0,
+    holdingOverpaidCount: 0,
+    holdingPeopleCount: 0,
+    holdingTransactionsCount: 0,
   });
   const [counterpartyHints, setCounterpartyHints] = useState<CounterpartyHintOption[]>([]);
   const [borrowingHints, setBorrowingHints] = useState<CounterpartyHintOption[]>([]);
+  const [holdingHints, setHoldingHints] = useState<CounterpartyHintOption[]>([]);
   const [counterpartySuggestions, setCounterpartySuggestions] = useState<string[]>([]);
   const [lendingReport, setLendingReport] = useState<LendingReportData | null>(null);
   const [loadingLending, setLoadingLending] = useState(false);
   const [loadingPersonKey, setLoadingPersonKey] = useState("");
-  const [lendingMode, setLendingMode] = useState<"receivable" | "payable">("receivable");
+  const [lendingMode, setLendingMode] = useState<"receivable" | "payable" | "holding">("receivable");
   const [lendingFilter, setLendingFilter] = useState<"all" | "open" | "settled">("open");
   const [lendingSearch, setLendingSearch] = useState("");
   const [lendingSearchFocused, setLendingSearchFocused] = useState(false);
@@ -643,6 +681,9 @@ export default function Home() {
     }
     if (Array.isArray(data.borrowingHints)) {
       setBorrowingHints(data.borrowingHints);
+    }
+    if (Array.isArray(data.holdingHints)) {
+      setHoldingHints(data.holdingHints);
     }
     if (Array.isArray(data.counterpartySuggestions)) {
       setCounterpartySuggestions(data.counterpartySuggestions);
@@ -902,6 +943,9 @@ export default function Home() {
       if (Array.isArray(data.borrowingHints)) {
         setBorrowingHints(data.borrowingHints);
       }
+      if (Array.isArray(data.holdingHints)) {
+        setHoldingHints(data.holdingHints);
+      }
       setCounterpartySuggestions(data.counterpartySuggestions ?? []);
     } catch {
       // ignore
@@ -911,7 +955,7 @@ export default function Home() {
   }, []);
 
   const loadFullPersonLendingHistory = useCallback(
-    async (personKey: string, mode: "receivable" | "payable") => {
+    async (personKey: string, mode: "receivable" | "payable" | "holding") => {
       setLoadingPersonKey(`${mode}:${personKey}`);
       try {
         const res = await fetch(
@@ -927,6 +971,16 @@ export default function Home() {
             return {
               ...prev,
               debtPeople: (prev.debtPeople ?? []).map((p) =>
+                p.key === personKey
+                  ? { ...p, transactions: fullTxs, hasMoreTransactions: false }
+                  : p,
+              ),
+            };
+          }
+          if (mode === "holding") {
+            return {
+              ...prev,
+              holdingPeople: (prev.holdingPeople ?? []).map((p) =>
                 p.key === personKey
                   ? { ...p, transactions: fullTxs, hasMoreTransactions: false }
                   : p,
@@ -1125,6 +1179,7 @@ export default function Home() {
     amount: number;
     direction: "income" | "expense" | "transfer";
     transferKind?: TransferKind;
+    transferSide?: "in" | "out";
     counterpartyName?: string;
     category: string;
     occurredAt: string;
@@ -1159,6 +1214,19 @@ export default function Home() {
     if (page === "lending" || payload.direction === "transfer") {
       await loadLendingReport();
     }
+  };
+
+  const splitTransactionModal = async (payload: SplitTransactionPayload) => {
+    const response = await fetch("/api/transactions/split", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = (await response.json()) as { error?: string };
+    if (!response.ok) throw new Error(data.error ?? "Không thể tách giao dịch.");
+    await loadDashboard(selectedMonth);
+    await loadLendingReport();
+    flashToast("Đã tách giao dịch thành 2 phần.");
   };
 
   const deleteTransaction = async (sourceEventId: string) => {
@@ -1863,7 +1931,10 @@ export default function Home() {
   const detailPct = detailGrand > 0 ? Math.round((detailTotal / detailGrand) * 100) : 0;
   const detailWeekly = buildWeeklyBuckets(detailTransactions, activeMonth);
 
-  const openDebtCountTotal = lendingSummary.openCount + (lendingSummary.debtOpenCount ?? 0);
+  const openDebtCountTotal =
+    lendingSummary.openCount +
+    (lendingSummary.debtOpenCount ?? 0) +
+    (lendingSummary.holdingOpenCount ?? 0);
   const navItems: { id: NavPage; label: string; icon: ReactNode; badge?: number }[] = [
     { id: "overview", label: "Tổng quan", icon: <LayoutDashboard size={17} strokeWidth={2} /> },
     { id: "yearly", label: "Tổng kết năm", icon: <CalendarRange size={17} strokeWidth={2} /> },
@@ -1874,7 +1945,7 @@ export default function Home() {
     { id: "recurring", label: "Định kỳ", icon: <Repeat size={17} strokeWidth={2} /> },
     {
       id: "lending",
-      label: "Vay & Cho vay",
+      label: "Vay · Cầm hộ",
       icon: <HandCoins size={17} strokeWidth={2} />,
       badge: openDebtCountTotal > 0 ? openDebtCountTotal : undefined,
     },
@@ -1896,6 +1967,10 @@ export default function Home() {
     const isRepay = isTransfer && item.transferKind === "repay";
     const isBorrow = isTransfer && item.transferKind === "borrow";
     const isPayback = isTransfer && item.transferKind === "payback";
+    const isHoldIn = isTransfer && item.transferKind === "hold_in";
+    const isHoldOut = isTransfer && item.transferKind === "hold_out";
+    const isHoldKeep = isTransfer && item.transferKind === "hold_keep";
+    const isExclude = isTransfer && item.transferKind === "exclude";
     const isDebtItem = isTransfer && isDebtTransferKind(item.transferKind);
     return (
       <article className="mf-tx-row" key={item.sourceEventId}>
@@ -1910,9 +1985,15 @@ export default function Home() {
                   ? "#eef2ff"
                   : isPayback
                     ? "#fdeeee"
-                    : isTransfer
-                      ? "#eef2f8"
-                      : getSoftBgForColor(cat?.color ?? "#6b7c74"),
+                    : isHoldKeep
+                      ? "#ecfdf5"
+                      : isHoldIn || isHoldOut
+                        ? "#e6f6f7"
+                        : isExclude
+                          ? "#f1f4f2"
+                          : isTransfer
+                            ? "#eef2f8"
+                            : getSoftBgForColor(cat?.color ?? "#6b7c74"),
           }}
         >
           {isTransfer ? (
@@ -1927,7 +2008,13 @@ export default function Home() {
                       ? "#4f46e5"
                       : isPayback
                         ? "#c53f2a"
-                        : "#3b6cb7"
+                        : isHoldKeep
+                          ? "#047857"
+                          : isHoldIn || isHoldOut
+                            ? "#0f766e"
+                            : isExclude
+                              ? "#5c6d64"
+                              : "#3b6cb7"
               }
               strokeWidth={2}
             />
@@ -1948,7 +2035,13 @@ export default function Home() {
                       ? "borrow"
                       : isPayback
                         ? "payback"
-                        : "transfer"
+                        : isHoldKeep
+                          ? "hold_keep"
+                          : isHoldIn || isHoldOut
+                            ? "hold"
+                            : isExclude
+                              ? "exclude"
+                              : "transfer"
                   }`}
               >
                 {isLend
@@ -1959,11 +2052,19 @@ export default function Home() {
                       ? "Đi vay / Mượn"
                       : isPayback
                         ? "Trả nợ đã vay"
-                        : item.transferSide === "out"
-                          ? "Chuyển đi"
-                          : item.transferSide === "in"
-                            ? "Nhận về"
-                            : "Chuyển nội bộ"}
+                        : isHoldIn
+                          ? "Nhận cầm hộ"
+                          : isHoldOut
+                            ? "Giao / Chuyển hộ"
+                            : isHoldKeep
+                              ? "Giữ lại (của tôi)"
+                              : isExclude
+                                ? "Không tính Thu/Chi"
+                              : item.transferSide === "out"
+                                ? "Chuyển đi"
+                                : item.transferSide === "in"
+                                  ? "Nhận về"
+                                  : "Chuyển nội bộ"}
               </span>
             ) : null}
             {isDebtItem && item.counterpartyName ? (
@@ -1974,13 +2075,15 @@ export default function Home() {
           </b>
           {item.message ? <p className="mf-tx-msg">{item.message}</p> : null}
           <small>
-            {isLend || isPayback
-              ? "Không tính vào Chi tháng"
-              : isRepay || isBorrow
-                ? "Không tính vào Thu tháng"
-                : isTransfer
-                  ? "Không tính vào Thu/Chi"
-                  : cat?.label ?? "Khác"}{" "}
+            {isHoldKeep
+              ? "Không trừ ví · Không tính Thu/Chi"
+              : isLend || isPayback || isHoldOut
+                ? "Không tính vào Chi tháng"
+                : isRepay || isBorrow || isHoldIn
+                  ? "Không tính vào Thu tháng"
+                  : isTransfer
+                    ? "Không tính vào Thu/Chi"
+                    : cat?.label ?? "Khác"}{" "}
             ·{" "}
             {showTimeOnly
               ? timeOnlyFormat.format(new Date(item.occurredAt))
@@ -2219,7 +2322,7 @@ export default function Home() {
               {page === "sources" && "Thống kê Ngân hàng & Ví"}
               {page === "budgets" && "Ngân sách chi tiêu"}
               {page === "recurring" && "Khoản thu chi định kỳ"}
-              {page === "lending" && "Theo dõi Vay & Cho vay"}
+              {page === "lending" && "Theo dõi Vay, Cho vay & Cầm hộ"}
               {page === "yearly" && `Tổng kết năm ${selectedYear}`}
             </h1>
           </div>
@@ -2527,7 +2630,8 @@ export default function Home() {
                 budgetAlerts.length > 0 ||
                 dueRecurring.length > 0 ||
                 lendingSummary.outstanding > 0 ||
-                (lendingSummary.debtOutstanding ?? 0) > 0 ? (
+                (lendingSummary.debtOutstanding ?? 0) > 0 ||
+                (lendingSummary.holdingOutstanding ?? 0) > 0 ? (
                 <section className="mf-alerts-stack">
                   {lendingSummary.outstanding > 0 ? (
                     <div className="mf-alert-banner lending">
@@ -2576,6 +2680,31 @@ export default function Home() {
                         }}
                       >
                         Xem & Trả nợ <ArrowRight size={13} />
+                      </button>
+                    </div>
+                  ) : null}
+                  {(lendingSummary.holdingOutstanding ?? 0) > 0 ? (
+                    <div className="mf-alert-banner holding">
+                      <HandCoins size={17} />
+                      <div className="mf-alert-text">
+                        <b>
+                          Đang cầm hộ {showMoney(lendingSummary.holdingOutstanding ?? 0)} (
+                          {lendingSummary.holdingOpenCount ?? 0} khoản chưa giao đủ)
+                        </b>
+                        <small>
+                          Tổng đã nhận cầm hộ {showMoney(lendingSummary.totalHeld ?? 0)} · Đã giao / chuyển hộ{" "}
+                          {showMoney(lendingSummary.totalDisbursed ?? 0)}.
+                        </small>
+                      </div>
+                      <button
+                        type="button"
+                        className="mf-btn-soft"
+                        onClick={() => {
+                          setLendingMode("holding");
+                          setPage("lending");
+                        }}
+                      >
+                        Xem & Giao hộ <ArrowRight size={13} />
                       </button>
                     </div>
                   ) : null}
@@ -4785,51 +4914,88 @@ export default function Home() {
           </>
         ) : null}
 
-        {/* ==================== PAGE 8: LENDING & BORROWING TRACKER (2-WAY) ==================== */}
+        {/* ==================== PAGE 8: LENDING, BORROWING & HOLDING TRACKER (3-WAY) ==================== */}
         {page === "lending" ? (() => {
           const isPayable = lendingMode === "payable";
-          const activePeople = isPayable
-            ? (lendingReport?.debtPeople ?? [])
-            : (lendingReport?.people ?? []);
-          const activeOutstanding = isPayable
-            ? (lendingSummary.debtOutstanding ?? 0)
-            : lendingSummary.outstanding;
-          const activeOpenCount = isPayable
-            ? (lendingSummary.debtOpenCount ?? 0)
-            : lendingSummary.openCount;
-          const activeSettledCount = isPayable
-            ? (lendingSummary.debtSettledCount ?? 0)
-            : lendingSummary.settledCount;
-          const activeTotalPrincipal = isPayable
-            ? (lendingSummary.totalBorrowed ?? 0)
-            : lendingSummary.totalLent;
-          const activeTotalSettled = isPayable
-            ? (lendingSummary.totalPaidBack ?? 0)
-            : lendingSummary.totalRepaid;
-          const activePeopleCount = isPayable
-            ? (lendingSummary.debtPeopleCount ?? activePeople.length)
-            : lendingSummary.totalPeople;
-          const activeTxCount = isPayable
-            ? (lendingSummary.debtTransactionsCount ?? 0)
-            : lendingSummary.totalTransactions;
+          const isHolding = lendingMode === "holding";
+          const normalizedHoldingPeople: LendingPersonSummary[] = (
+            lendingReport?.holdingPeople ?? []
+          ).map((p) => ({
+            key: p.key,
+            name: p.name,
+            isUnnamed: p.isUnnamed,
+            lent: p.held,
+            repaid: p.disbursed,
+            kept: p.kept ?? 0,
+            remaining: p.remaining,
+            status: p.status,
+            count: p.count,
+            lastActivityAt: p.lastActivityAt,
+            hasMoreTransactions: p.hasMoreTransactions,
+            transactions: p.transactions,
+          }));
+          const activePeople = isHolding
+            ? normalizedHoldingPeople
+            : isPayable
+              ? (lendingReport?.debtPeople ?? [])
+              : (lendingReport?.people ?? []);
+          const activeOutstanding = isHolding
+            ? (lendingSummary.holdingOutstanding ?? 0)
+            : isPayable
+              ? (lendingSummary.debtOutstanding ?? 0)
+              : lendingSummary.outstanding;
+          const activeOpenCount = isHolding
+            ? (lendingSummary.holdingOpenCount ?? 0)
+            : isPayable
+              ? (lendingSummary.debtOpenCount ?? 0)
+              : lendingSummary.openCount;
+          const activeSettledCount = isHolding
+            ? (lendingSummary.holdingSettledCount ?? 0)
+            : isPayable
+              ? (lendingSummary.debtSettledCount ?? 0)
+              : lendingSummary.settledCount;
+          const activeTotalPrincipal = isHolding
+            ? (lendingSummary.totalHeld ?? 0)
+            : isPayable
+              ? (lendingSummary.totalBorrowed ?? 0)
+              : lendingSummary.totalLent;
+          const activeTotalSettled = isHolding
+            ? (lendingSummary.totalDisbursed ?? 0)
+            : isPayable
+              ? (lendingSummary.totalPaidBack ?? 0)
+              : lendingSummary.totalRepaid;
+          const activeTotalKept = isHolding ? (lendingSummary.totalHeldKept ?? 0) : 0;
+          const activePeopleCount = isHolding
+            ? (lendingSummary.holdingPeopleCount ?? activePeople.length)
+            : isPayable
+              ? (lendingSummary.debtPeopleCount ?? activePeople.length)
+              : lendingSummary.totalPeople;
+          const activeTxCount = isHolding
+            ? (lendingSummary.holdingTransactionsCount ?? 0)
+            : isPayable
+              ? (lendingSummary.debtTransactionsCount ?? 0)
+              : lendingSummary.totalTransactions;
           const activePct =
             activeTotalPrincipal > 0
-              ? Math.min(100, Math.round((activeTotalSettled / activeTotalPrincipal) * 100))
+              ? Math.min(
+                  100,
+                  Math.round(((activeTotalSettled + activeTotalKept) / activeTotalPrincipal) * 100),
+                )
               : 0;
           return (
           <>
-            <div className="mf-debt-mode-tabs" role="tablist" aria-label="Chiều vay và cho vay">
+            <div className="mf-debt-mode-tabs three" role="tablist" aria-label="Chiều vay, cho vay và cầm hộ">
               <button
                 type="button"
                 role="tab"
-                aria-selected={!isPayable}
-                className={!isPayable ? "active receivable" : ""}
+                aria-selected={!isPayable && !isHolding}
+                className={!isPayable && !isHolding ? "active receivable" : ""}
                 onClick={() => {
                   setLendingMode("receivable");
                   setExpandedLendingKey("");
                 }}
               >
-                <span>Cần thu (Cho vay / Ứng hộ)</span>
+                <span>Cần thu (Ứng hộ / Cho vay)</span>
                 {lendingSummary.openCount > 0 ? (
                   <em className="mf-debt-tab-badge receivable">{lendingSummary.openCount}</em>
                 ) : null}
@@ -4849,22 +5015,49 @@ export default function Home() {
                   <em className="mf-debt-tab-badge payable">{lendingSummary.debtOpenCount}</em>
                 ) : null}
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={isHolding}
+                className={isHolding ? "active holding" : ""}
+                onClick={() => {
+                  setLendingMode("holding");
+                  setExpandedLendingKey("");
+                }}
+              >
+                <span>Cầm hộ / Chuyển hộ</span>
+                {(lendingSummary.holdingOpenCount ?? 0) > 0 ? (
+                  <em className="mf-debt-tab-badge holding">{lendingSummary.holdingOpenCount}</em>
+                ) : null}
+              </button>
             </div>
 
             <section className="mf-summary-grid">
-              <article className={`mf-balance-card ${isPayable ? "payable-hero" : ""}`}>
+              <article
+                className={`mf-balance-card ${
+                  isHolding ? "holding-hero" : isPayable ? "payable-hero" : ""
+                }`}
+              >
                 <div className="mf-balance-top">
                   <span>
-                    {isPayable ? "CẦN TRẢ NỢ (TOÀN THỜI GIAN)" : "CÒN PHẢI THU (TOÀN THỜI GIAN)"}
+                    {isHolding
+                      ? "ĐANG CẦM HỘ (CẦN GIAO / CHUYỂN)"
+                      : isPayable
+                        ? "CẦN TRẢ NỢ (TOÀN THỜI GIAN)"
+                        : "CÒN PHẢI THU (TOÀN THỜI GIAN)"}
                   </span>
                   <span className="mf-period-tag">
                     {activeOpenCount > 0
-                      ? isPayable
-                        ? `${activeOpenCount} khoản chưa trả xong`
-                        : `${activeOpenCount} chưa trả đủ`
-                      : isPayable
-                        ? "Không còn nợ ✓"
-                        : "Đã thu đủ ✓"}
+                      ? isHolding
+                        ? `${activeOpenCount} khoản chưa giao đủ`
+                        : isPayable
+                          ? `${activeOpenCount} khoản chưa trả xong`
+                          : `${activeOpenCount} chưa trả đủ`
+                      : isHolding
+                        ? "Đã giao đủ ✓"
+                        : isPayable
+                          ? "Không còn nợ ✓"
+                          : "Đã thu đủ ✓"}
                   </span>
                 </div>
                 <strong>{showMoney(activeOutstanding)}</strong>
@@ -4882,12 +5075,13 @@ export default function Home() {
                           editing: null,
                           prefill: {
                             direction: "transfer",
-                            transferKind: isPayable ? "borrow" : "lend",
+                            transferKind: isHolding ? "hold_in" : isPayable ? "borrow" : "lend",
                           },
                         })
                       }
                     >
-                      <Plus size={14} /> {isPayable ? "Ghi đi vay" : "Ghi ứng hộ"}
+                      <Plus size={14} />{" "}
+                      {isHolding ? "Nhận cầm hộ" : isPayable ? "Ghi đi vay" : "Ghi ứng hộ"}
                     </button>
                     <button
                       type="button"
@@ -4898,12 +5092,13 @@ export default function Home() {
                           editing: null,
                           prefill: {
                             direction: "transfer",
-                            transferKind: isPayable ? "payback" : "repay",
+                            transferKind: isHolding ? "hold_out" : isPayable ? "payback" : "repay",
                           },
                         })
                       }
                     >
-                      <Check size={14} /> {isPayable ? "Ghi trả nợ" : "Ghi thu hoàn"}
+                      <Check size={14} />{" "}
+                      {isHolding ? "Giao / Chuyển hộ" : isPayable ? "Ghi trả nợ" : "Ghi thu hoàn"}
                     </button>
                   </div>
                 </div>
@@ -4911,9 +5106,15 @@ export default function Home() {
 
               <article className="mf-stat-card">
                 <div className="mf-stat-head">
-                  <span>{isPayable ? "Tổng đã đi vay" : "Tổng đã ứng / cho vay"}</span>
-                  <span className={`mf-stat-icon ${isPayable ? "income" : "expense"}`}>
-                    {isPayable ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
+                  <span>
+                    {isHolding
+                      ? "Tổng đã nhận cầm hộ"
+                      : isPayable
+                        ? "Tổng đã đi vay"
+                        : "Tổng đã ứng / cho vay"}
+                  </span>
+                  <span className={`mf-stat-icon ${isHolding || isPayable ? "income" : "expense"}`}>
+                    {isHolding || isPayable ? <ArrowDownLeft size={16} /> : <ArrowUpRight size={16} />}
                   </span>
                 </div>
                 <strong>{showMoney(activeTotalPrincipal)}</strong>
@@ -4922,7 +5123,13 @@ export default function Home() {
 
               <article className="mf-stat-card">
                 <div className="mf-stat-head">
-                  <span>{isPayable ? "Đã trả nợ" : "Đã thu hoàn"}</span>
+                  <span>
+                    {isHolding
+                      ? "Đã giao / Chuyển hộ"
+                      : isPayable
+                        ? "Đã trả nợ"
+                        : "Đã thu hoàn"}
+                  </span>
                   <span className="mf-stat-icon income">
                     <CheckCircle2 size={16} />
                   </span>
@@ -4930,10 +5137,12 @@ export default function Home() {
                 <strong className="income">{showMoney(activeTotalSettled)}</strong>
                 <small>
                   {activeTotalPrincipal > 0
-                    ? `${isPayable ? "Đã trả" : "Đã thu lại"} ${activePct}% · ${activeSettledCount} đã xong`
-                    : isPayable
-                      ? "Chưa có khoản đi vay"
-                      : "Chưa có khoản ứng hộ"}
+                    ? `${isHolding ? (activeTotalKept > 0 ? `Giữ lại ${showMoney(activeTotalKept)} · ` : "") + "Đã xử lý" : isPayable ? "Đã trả" : "Đã thu lại"} ${activePct}% · ${activeSettledCount} đã xong`
+                    : isHolding
+                      ? "Chưa có khoản cầm hộ"
+                      : isPayable
+                        ? "Chưa có khoản đi vay"
+                        : "Chưa có khoản ứng hộ"}
                 </small>
               </article>
             </section>
@@ -4942,12 +5151,19 @@ export default function Home() {
               <div className="mf-panel-head">
                 <div>
                   <h2>
-                    {isPayable
-                      ? "Chi tiết người bạn đang vay"
-                      : "Chi tiết theo từng người / đối tượng"}
+                    {isHolding
+                      ? "Chi tiết khoản cầm hộ / rút hộ"
+                      : isPayable
+                        ? "Chi tiết người bạn đang vay"
+                        : "Chi tiết theo từng người / đối tượng"}
                   </h2>
                   <p>
-                    {isPayable ? (
+                    {isHolding ? (
+                      <>
+                        Bấm <b>Giao đủ</b> hoặc <b>Giao 1 phần</b> để trừ tiền đã rút đưa / chuyển hộ mà
+                        không làm lệch Thu/Chi tháng và tách riêng khỏi sổ vay nợ.
+                      </>
+                    ) : isPayable ? (
                       <>
                         Bấm <b>Trả đủ</b> hoặc <b>Trả 1 phần</b> để trừ tiền từ ví trả nợ mà không làm
                         đội Chi tiêu tháng.
@@ -4967,8 +5183,14 @@ export default function Home() {
                 <div className="mf-filter-pills" role="tablist" aria-label="Lọc trạng thái">
                   {(
                     [
-                      ["open", `${isPayable ? "Cần trả" : "Còn nợ"} (${activeOpenCount})`],
-                      ["settled", `${isPayable ? "Đã trả xong" : "Đã trả đủ"} (${activeSettledCount})`],
+                      [
+                        "open",
+                        `${isHolding ? "Đang cầm" : isPayable ? "Cần trả" : "Còn nợ"} (${activeOpenCount})`,
+                      ],
+                      [
+                        "settled",
+                        `${isHolding ? "Đã giao đủ" : isPayable ? "Đã trả xong" : "Đã trả đủ"} (${activeSettledCount})`,
+                      ],
                       ["all", `Tất cả (${activePeople.length})`],
                     ] as const
                   ).map(([key, label]) => (
@@ -5002,7 +5224,13 @@ export default function Home() {
                       <input
                         type="text"
                         className="mf-lending-search"
-                        placeholder={isPayable ? "Tìm tên người cho vay..." : "Tìm tên người vay..."}
+                        placeholder={
+                          isHolding
+                            ? "Tìm người nhờ cầm hộ..."
+                            : isPayable
+                              ? "Tìm tên người cho vay..."
+                              : "Tìm tên người vay..."
+                        }
                         value={lendingSearch}
                         onFocus={() => setLendingSearchFocused(true)}
                         onBlur={() => {
@@ -5047,12 +5275,14 @@ export default function Home() {
                               <span className="mf-lending-suggest-name">{p.name}</span>
                               <em className={`mf-lending-suggest-meta ${p.status}`}>
                                 {p.status === "open"
-                                  ? `${isPayable ? "Cần trả" : "Nợ"} ${showCompact(p.remaining)}`
+                                  ? `${isHolding ? "Cầm hộ" : isPayable ? "Cần trả" : "Nợ"} ${showCompact(p.remaining)}`
                                   : p.status === "settled"
-                                    ? isPayable
-                                      ? "Đã trả xong ✓"
-                                      : "Đã trả đủ ✓"
-                                    : `${isPayable ? "Trả dư" : "Thu dư"} ${showCompact(Math.abs(p.remaining))}`}
+                                    ? isHolding
+                                      ? "Đã giao đủ ✓"
+                                      : isPayable
+                                        ? "Đã trả xong ✓"
+                                        : "Đã trả đủ ✓"
+                                    : `${isHolding ? "Giao dư" : isPayable ? "Trả dư" : "Thu dư"} ${showCompact(Math.abs(p.remaining))}`}
                               </em>
                             </button>
                           ))}
@@ -5084,13 +5314,17 @@ export default function Home() {
                     <div className="mf-empty-compact">
                       <p>
                         {activePeople.length === 0
-                          ? isPayable
-                            ? "Chưa có khoản đi vay nào. Bấm “+ Ghi đi vay” ở trên để ghi nhận tiền vay vào ví và theo dõi trả nợ."
-                            : "Chưa có giao dịch Ứng hộ hoặc Thu nợ nào. Bấm “+ Ghi ứng hộ” ở trên để bắt đầu theo dõi."
+                          ? isHolding
+                            ? "Chưa có khoản cầm hộ / rút hộ nào. Bấm “+ Nhận cầm hộ” ở trên hoặc tách từ giao dịch nhận tiền ngân hàng."
+                            : isPayable
+                              ? "Chưa có khoản đi vay nào. Bấm “+ Ghi đi vay” ở trên để ghi nhận tiền vay vào ví và theo dõi trả nợ."
+                              : "Chưa có giao dịch Ứng hộ hoặc Thu nợ nào. Bấm “+ Ghi ứng hộ” ở trên để bắt đầu theo dõi."
                           : lendingFilter === "open" && !q
-                            ? isPayable
-                              ? "Tuyệt vời! Bạn đã trả hết mọi khoản vay — không còn khoản nợ nào ✓"
-                              : "Tuyệt vời! Hiện không có ai đang nợ — mọi khoản ứng hộ đều đã thu đủ ✓"
+                            ? isHolding
+                              ? "Mọi khoản cầm hộ đều đã giao / chuyển lại đủ ✓"
+                              : isPayable
+                                ? "Tuyệt vời! Bạn đã trả hết mọi khoản vay — không còn khoản nợ nào ✓"
+                                : "Tuyệt vời! Hiện không có ai đang nợ — mọi khoản ứng hộ đều đã thu đủ ✓"
                             : "Không có đối tượng nào khớp bộ lọc hiện tại."}
                       </p>
                       {lendingFilter === "open" && activePeople.length > 0 && !q ? (
@@ -5100,7 +5334,9 @@ export default function Home() {
                           style={{ marginTop: 8 }}
                           onClick={() => setLendingFilter("settled")}
                         >
-                          Xem lịch sử {isPayable ? "đã trả xong" : "đã trả đủ"} ({activeSettledCount})
+                          Xem lịch sử{" "}
+                          {isHolding ? "đã giao đủ" : isPayable ? "đã trả xong" : "đã trả đủ"} (
+                          {activeSettledCount})
                         </button>
                       ) : null}
                     </div>
@@ -5110,17 +5346,20 @@ export default function Home() {
                 return (
                   <div className="mf-lending-list">
                     {visiblePeople.map((person) => {
+                      const resolvedAmt = person.repaid + (person.kept ?? 0);
                       const pct =
                         person.lent > 0
-                          ? Math.min(100, Math.round((person.repaid / person.lent) * 100))
-                          : person.repaid > 0
+                          ? Math.min(100, Math.round((resolvedAmt / person.lent) * 100))
+                          : resolvedAmt > 0
                             ? 100
                             : 0;
                       const expanded = expandedLendingKey === person.key;
                       return (
                         <article
                           key={`${lendingMode}:${person.key}`}
-                          className={`mf-lending-card ${person.status} ${isPayable ? "is-payable" : ""}`}
+                          className={`mf-lending-card ${person.status} ${
+                            isHolding ? "is-holding" : isPayable ? "is-payable" : ""
+                          }`}
                         >
                           <div className="mf-lending-card-top">
                             <button
@@ -5139,24 +5378,34 @@ export default function Home() {
                                   <span className={`mf-lending-status ${person.status}`}>
                                     {person.status === "open" ? (
                                       <>
-                                        {isPayable ? "Cần trả" : "Còn nợ"} {showMoney(person.remaining)}
+                                        {isHolding ? "Đang cầm" : isPayable ? "Cần trả" : "Còn nợ"}{" "}
+                                        {showMoney(person.remaining)}
                                       </>
                                     ) : person.status === "settled" ? (
                                       <>
                                         <CheckCircle2 size={13} />{" "}
-                                        {isPayable ? "Đã trả xong" : "Đã trả đủ"}
+                                        {isHolding
+                                          ? "Đã giao đủ"
+                                          : isPayable
+                                            ? "Đã trả xong"
+                                            : "Đã trả đủ"}
                                       </>
                                     ) : (
                                       <>
-                                        {isPayable ? "Trả dư" : "Thu dư"}{" "}
+                                        {isHolding ? "Giao dư" : isPayable ? "Trả dư" : "Thu dư"}{" "}
                                         {showMoney(Math.abs(person.remaining))}
                                       </>
                                     )}
                                   </span>
                                 </div>
                                 <small>
-                                  {isPayable ? "Đã vay" : "Đã ứng"} {showMoney(person.lent)} · Đã trả{" "}
-                                  {showMoney(person.repaid)} · {person.count} giao dịch
+                                  {isHolding ? "Đã nhận cầm" : isPayable ? "Đã vay" : "Đã ứng"}{" "}
+                                  {showMoney(person.lent)} · {isHolding ? "Đã giao" : "Đã trả"}{" "}
+                                  {showMoney(person.repaid)}
+                                  {isHolding && (person.kept ?? 0) > 0
+                                    ? ` · Giữ lại ${showMoney(person.kept ?? 0)}`
+                                    : ""}{" "}
+                                  · {person.count} giao dịch
                                 </small>
                               </div>
                             </button>
@@ -5173,21 +5422,30 @@ export default function Home() {
                                         editing: null,
                                         prefill: {
                                           direction: "transfer",
-                                          transferKind: isPayable ? "payback" : "repay",
+                                          transferKind: isHolding
+                                            ? "hold_out"
+                                            : isPayable
+                                              ? "payback"
+                                              : "repay",
                                           amount: person.remaining,
                                           counterpartyName: person.isUnnamed ? "" : person.name,
-                                          message: isPayable
+                                          message: isHolding
                                             ? person.isUnnamed
-                                              ? "Trả nợ đã vay"
-                                              : `Trả nợ cho ${person.name}`
-                                            : person.isUnnamed
-                                              ? "Thu hoàn tiền ứng hộ"
-                                              : `Thu hoàn từ ${person.name}`,
+                                              ? "Giao lại / chuyển hộ"
+                                              : `Giao lại / chuyển hộ cho ${person.name}`
+                                            : isPayable
+                                              ? person.isUnnamed
+                                                ? "Trả nợ đã vay"
+                                                : `Trả nợ cho ${person.name}`
+                                              : person.isUnnamed
+                                                ? "Thu hoàn tiền ứng hộ"
+                                                : `Thu hoàn từ ${person.name}`,
                                         },
                                       })
                                     }
                                   >
-                                    <Check size={14} /> {isPayable ? "Trả đủ" : "Thu đủ"}
+                                    <Check size={14} />{" "}
+                                    {isHolding ? "Giao đủ" : isPayable ? "Trả đủ" : "Thu đủ"}
                                   </button>
                                   <button
                                     type="button"
@@ -5198,21 +5456,61 @@ export default function Home() {
                                         editing: null,
                                         prefill: {
                                           direction: "transfer",
-                                          transferKind: isPayable ? "payback" : "repay",
+                                          transferKind: isHolding
+                                            ? "hold_out"
+                                            : isPayable
+                                              ? "payback"
+                                              : "repay",
                                           counterpartyName: person.isUnnamed ? "" : person.name,
-                                          message: isPayable
+                                          message: isHolding
                                             ? person.isUnnamed
-                                              ? "Trả nợ 1 phần"
-                                              : `Trả nợ 1 phần cho ${person.name}`
-                                            : person.isUnnamed
-                                              ? "Thu hoàn 1 phần ứng hộ"
-                                              : `Thu hoàn 1 phần từ ${person.name}`,
+                                              ? "Giao 1 phần tiền cầm hộ"
+                                              : `Giao 1 phần cầm hộ cho ${person.name}`
+                                            : isPayable
+                                              ? person.isUnnamed
+                                                ? "Trả nợ 1 phần"
+                                                : `Trả nợ 1 phần cho ${person.name}`
+                                              : person.isUnnamed
+                                                ? "Thu hoàn 1 phần ứng hộ"
+                                                : `Thu hoàn 1 phần từ ${person.name}`,
                                         },
                                       })
                                     }
                                   >
-                                    {isPayable ? "Trả 1 phần" : "Thu 1 phần"}
+                                    {isHolding
+                                      ? "Giao 1 phần"
+                                      : isPayable
+                                        ? "Trả 1 phần"
+                                        : "Thu 1 phần"}
                                   </button>
+                                  {isHolding ? (
+                                    <button
+                                      type="button"
+                                      className="mf-btn-soft sm"
+                                      title="Chốt phần tiền dư thuộc về bạn — giữ nguyên số gốc đã nhận và KHÔNG trừ ví"
+                                      onClick={() =>
+                                        setTxModalState({
+                                          open: true,
+                                          editing: null,
+                                          prefill: {
+                                            direction: "transfer",
+                                            transferKind: "hold_keep",
+                                            amount: person.remaining,
+                                            source:
+                                              person.transactions.find(
+                                                (t) => t.transferKind === "hold_in",
+                                              )?.source ?? person.transactions[0]?.source,
+                                            counterpartyName: person.isUnnamed ? "" : person.name,
+                                            message: person.isUnnamed
+                                              ? "Giữ lại phần dư (của tôi)"
+                                              : `Giữ lại phần dư từ ${person.name}`,
+                                          },
+                                        })
+                                      }
+                                    >
+                                      Giữ phần dư
+                                    </button>
+                                  ) : null}
                                 </>
                               ) : null}
                               <button
@@ -5224,20 +5522,29 @@ export default function Home() {
                                     editing: null,
                                     prefill: {
                                       direction: "transfer",
-                                      transferKind: isPayable ? "borrow" : "lend",
+                                      transferKind: isHolding
+                                        ? "hold_in"
+                                        : isPayable
+                                          ? "borrow"
+                                          : "lend",
                                       counterpartyName: person.isUnnamed ? "" : person.name,
-                                      message: isPayable
+                                      message: isHolding
                                         ? person.isUnnamed
-                                          ? "Đi vay / Mượn tiền"
-                                          : `Vay thêm từ ${person.name}`
-                                        : person.isUnnamed
-                                          ? "Ứng hộ / Cho vay"
-                                          : `Ứng hộ cho ${person.name}`,
+                                          ? "Nhận cầm hộ / rút hộ"
+                                          : `Nhận cầm hộ từ ${person.name}`
+                                        : isPayable
+                                          ? person.isUnnamed
+                                            ? "Đi vay / Mượn tiền"
+                                            : `Vay thêm từ ${person.name}`
+                                          : person.isUnnamed
+                                            ? "Ứng hộ / Cho vay"
+                                            : `Ứng hộ cho ${person.name}`,
                                     },
                                   })
                                 }
                               >
-                                <Plus size={13} /> {isPayable ? "Vay thêm" : "Ứng thêm"}
+                                <Plus size={13} />{" "}
+                                {isHolding ? "Nhận thêm" : isPayable ? "Vay thêm" : "Ứng thêm"}
                               </button>
                               <button
                                 type="button"
@@ -5262,9 +5569,11 @@ export default function Home() {
                                       ? "#258750"
                                       : person.status === "overpaid"
                                         ? "#2563eb"
-                                        : isPayable
-                                          ? "#4f46e5"
-                                          : "#d97706",
+                                        : isHolding
+                                          ? "#0f766e"
+                                          : isPayable
+                                            ? "#4f46e5"
+                                            : "#d97706",
                                 }}
                               />
                             </div>
@@ -5274,15 +5583,23 @@ export default function Home() {
                           {person.isUnnamed && person.status === "open" ? (
                             <p className="mf-lending-unnamed-hint">
                               Mẹo: Mở rộng danh sách bên dưới rồi bấm biểu tượng sửa (bút chì) để gắn tên
-                              {isPayable ? " người cho vay" : " người vay"} cho các giao dịch cũ.
+                              {isHolding
+                                ? " người nhờ cầm hộ"
+                                : isPayable
+                                  ? " người cho vay"
+                                  : " người vay"}{" "}
+                              cho các giao dịch cũ.
                             </p>
                           ) : null}
 
                           {expanded ? (
                             <div className="mf-lending-tx-list">
                               {person.transactions.map((tx) => {
+                                const isKeep = tx.transferKind === "hold_keep";
                                 const isOutflow =
-                                  tx.transferKind === "lend" || tx.transferKind === "payback";
+                                  tx.transferKind === "lend" ||
+                                  tx.transferKind === "payback" ||
+                                  tx.transferKind === "hold_out";
                                 const tagLabel =
                                   tx.transferKind === "lend"
                                     ? "Ứng hộ"
@@ -5290,7 +5607,13 @@ export default function Home() {
                                       ? "Thu hoàn"
                                       : tx.transferKind === "borrow"
                                         ? "Đi vay"
-                                        : "Trả nợ";
+                                        : tx.transferKind === "payback"
+                                          ? "Trả nợ"
+                                          : tx.transferKind === "hold_in"
+                                            ? "Nhận cầm hộ"
+                                            : tx.transferKind === "hold_keep"
+                                              ? "Giữ lại (của tôi)"
+                                              : "Giao / Chuyển hộ";
                                 return (
                                   <div className="mf-lending-tx-row" key={tx.sourceEventId}>
                                     <span className={`mf-tag ${tx.transferKind}`}>
@@ -5299,14 +5622,20 @@ export default function Home() {
                                     <div className="mf-lending-tx-mid">
                                       <b>{tx.message || tagLabel}</b>
                                       <small>
-                                        {tx.source} · {dateFormat.format(new Date(tx.occurredAt))}
+                                        {tx.source}
+                                        {isKeep ? " · Không trừ ví" : ""} ·{" "}
+                                        {dateFormat.format(new Date(tx.occurredAt))}
                                         {tx.note ? ` · ${tx.note}` : ""}
                                       </small>
                                     </div>
-                                    <strong className={isOutflow ? "expense" : "income"}>
+                                    <strong
+                                      className={isKeep ? "" : isOutflow ? "expense" : "income"}
+                                    >
                                       {hideBalances
                                         ? "•••••• ₫"
-                                        : `${isOutflow ? "−" : "+"}${formatVnd(tx.amount)}`}
+                                        : isKeep
+                                          ? formatVnd(tx.amount)
+                                          : `${isOutflow ? "−" : "+"}${formatVnd(tx.amount)}`}
                                     </strong>
                                     <div className="mf-row-actions">
                                       <button
@@ -5322,6 +5651,11 @@ export default function Home() {
                                               amount: tx.amount,
                                               direction: "transfer",
                                               transferKind: tx.transferKind,
+                                              transferSide: isKeep
+                                                ? undefined
+                                                : isOutflow
+                                                  ? "out"
+                                                  : "in",
                                               counterpartyName: tx.counterpartyName,
                                               category: "other",
                                               occurredAt: tx.occurredAt,
@@ -5660,6 +5994,7 @@ export default function Home() {
           accounts={accounts}
           counterpartyHints={counterpartyHints}
           borrowingHints={borrowingHints}
+          holdingHints={holdingHints}
           counterpartySuggestions={counterpartySuggestions}
           defaultMonth={activeMonth}
           defaultCategory={txModalState.defaultCategory}
@@ -5667,6 +6002,7 @@ export default function Home() {
           defaultSource={lastUsedSource}
           onClose={() => setTxModalState({ open: false, editing: null, prefill: null })}
           onSave={saveTransactionModal}
+          onSplit={splitTransactionModal}
           onDelete={deleteTransaction}
           onCreateAccount={createUserAccount}
         />
